@@ -79,7 +79,7 @@ function main()
 
 end
 
-main()
-main()
-main()
+@time main()
+@time main()
+@time main()
 
