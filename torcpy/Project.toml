@@ -1,0 +1,4 @@
+name = "torcpy"
+uuid = "c24154f3-0973-4d5b-afec-8c8ed23ff034"
+authors = ["Panagiotis Hadjidoukas <phadjido@gmail.com>"]
+version = "0.1.0"
