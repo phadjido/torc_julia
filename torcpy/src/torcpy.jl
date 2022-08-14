@@ -21,7 +21,9 @@ function torc_gettime()
     return t
 end
 
-torc_queue = ConcurrentQueue{Any}();
+torc_q = ConcurrentQueue{Any}();
+torc_tls_curr_task = [0 for i = 1:Threads.nthreads()]
+torc_tls_id = [-1 for i = 1:Threads.nthreads()]
 
 function torc_node_id()
     return 0
@@ -31,7 +33,7 @@ function torc_task(queue, f, args...)
     task = Dict("inp" => args, "f" => f, "out" => 0)
     # task["id"] = pointer_from_objref(task)
     # task["homenode"] = 0
-    push!(torc_queue, task)
+    push!(torc_q, task)
     return task
 end
 
@@ -47,7 +49,7 @@ function worker_loop(arg)
     println("tid= $(tid) arg= $(arg)")
 
     while true
-        task = maybepopfirst!(torc_queue)
+        task = maybepopfirst!(torc_q)
         # println(task)
         if task == nothing
             println("task is nothing")

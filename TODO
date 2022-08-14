@@ -1,2 +1,8 @@
-- mpisend struct/object with tuple for arguments
-- threads + work queue
++ mpisend struct/object with tuple for arguments
++ threads + work queue
++ minimal torcpy
+- task for finalizing app
+- nested tasks / scheduler
+- better interface
+- tests
+- initial mpi version 
