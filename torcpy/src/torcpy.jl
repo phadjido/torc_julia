@@ -16,16 +16,7 @@ function torc_hello()
     print("Hello World...!")
 end
 
-function torc_gettime()
-    t = time_ns()*1e-9
-    return t
-end
-
-#function unsafe_pointer_from_objref(@nospecialize(x))
-#    #= Warning Danger=#
-#    ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), x)
-#end
-
+# module data
 torc_q = ConcurrentQueue{Any}();
 torc_num_workers = Threads.nthreads();
 torc_tls_curr_task_array = Array{Ptr}(undef, Threads.nthreads())
@@ -36,6 +27,14 @@ torc_executed = 0
 torc_created = 0
 torc_stats_lock = SpinLock()
 
+# timer
+function torc_gettime()
+    t = time_ns()*1e-9
+    return t
+end
+
+
+# tls
 function torc_tls_get_curr_task()
    tid = threadid()
    ptr = torc_tls_curr_task_array[tid]
@@ -45,6 +44,7 @@ end
 
 function torc_tls_set_curr_task(task)
    tid = threadid()
+   # println("calling torc_tls_self_curr_task", task)
    torc_tls_curr_task_array[tid] = pointer_from_objref(task)
    # println("torc_tls_curr_task_array=", torc_tls_curr_task_array)
 end
@@ -71,29 +71,10 @@ function torc_num_nodes()
     return 1
 end
 
-function torc_task(qid, f, args...)
-    task = Dict("inp" => args, "f" => f, "out" => 0)
-    task["self"] = pointer_from_objref(task)
-    task["homenode"] = torc_node_id()
-    task["deps"] = 0
 
-    parent = torc_tls_get_curr_task()
-    # println("XXX parent=", parent)
-    # task["parent"] = UInt64(parent)
-    task["parent"] = pointer_from_objref(parent)
-    lock(torc_deps_lock)
-    parent["deps"] += 1
-    unlock(torc_deps_lock)
-
-    lock(torc_stats_lock)
-    global torc_created += 1
-    unlock(torc_stats_lock)
-
-    push!(torc_q, task)
-    return task
-end
-
+# task management
 function do_work(task)
+    global torc_executed
 
     torc_tls_set_curr_task(task)
 
@@ -107,49 +88,107 @@ function do_work(task)
     lock(torc_deps_lock)
     parent["deps"] -= 1
     unlock(torc_deps_lock)
-    # println(parent)
 
     lock(torc_stats_lock)
-    global torc_executed += 1
+    torc_executed += 1
     unlock(torc_stats_lock)
-
 end
 
 function worker(arg)
     tid = threadid()
     println("tid= $(tid) arg= $(arg)")
+    task = nothing
 
-    # TODO: double loop here
     while true
-        task = maybepopfirst!(torc_q)
-        # println(task)
-        if task == nothing
-            # println(tid, " ... queue is empty")
-            sleep(0.1)
-            # temp hack
-            if tid == 1
+        while true
+            task = maybepopfirst!(torc_q)
+            if task == nothing
+                # println(tid, " ... queue is empty")
+                sleep(0.1)
                 break
+            else
+                task = something(task)
+                if task["self"] == "none"
+                    break
+                end
             end
-        else
-            task = something(task)
-            if task["self"] == "none"
-                break
-            end
-
-            # println(pointer_from_objref(y))
-            t0 = time_ns()*1e-9
-            println(tid, " ", task["inp"])
             do_work(task)
-            t1 = time_ns()*1e-9
-            println(t1-t0)
+        end
+
+        if task == nothing
+        elseif task["self"] == "none"
+            break
         end
     end
 end
 
-function torc_waitall()
-    worker(0)
+function torc_task(qid, f, args...)
+    global torc_created
+    task = Dict()
+    task["inp"] = deepcopy(args) # firstprivate
+    task["f"] = f
+    task["out"] = 0
+    task["self"] = pointer_from_objref(task)
+    task["homenode"] = torc_node_id()
+    task["deps"] = 0
+
+    parent = torc_tls_get_curr_task()
+    task["parent"] = pointer_from_objref(parent)
+    lock(torc_deps_lock)
+    parent["deps"] += 1
+    unlock(torc_deps_lock)
+
+    lock(torc_stats_lock)
+    torc_created += 1
+    unlock(torc_stats_lock)
+
+    push!(torc_q, task)
+    return task
 end
 
+function torc_waitall()
+    global torc_executed
+    self = torc_tls_get_curr_task()
+    task = nothing  # not required
+
+    while true
+        lock(torc_deps_lock)
+        deps = self["deps"]
+        unlock(torc_deps_lock)
+
+        if deps == 0
+            break
+        end
+
+        while true
+            task = maybepopfirst!(torc_q)
+            if task == nothing
+                sleep(0.1)
+                break
+
+                #if TORC_STEALING_ENABLED:
+                #    task = torc_steal()
+                #    if task["type"] == "nowork":
+                #        time.sleep(0.01)
+                #        break
+                #    else:
+                #        pass
+                #else:
+                #    break
+            else
+                task = something(task)
+                # print("task[self]=", task)
+                do_work(task)
+            end
+
+        end
+    end
+
+    torc_tls_set_curr_task(self)
+
+end
+
+# initialization, launching and finalization
 main_task = Dict()
 
 function torc_init()
@@ -162,7 +201,6 @@ function torc_init()
     main_task["deps"] = 0
     main_task["self"] = pointer_from_objref(main_task)
     main_task["parent"] = UInt64(0)
-    # println("main_task=", main_task)
     torc_tls_set_curr_task(main_task)
 
     # torc_last_qid=torc_node_id()
@@ -171,12 +209,15 @@ function torc_init()
     #    torc_use_server = False
 end
 
+
+final_task = [Dict() for i=1:torc_num_workers]
+
 function _torc_finalize()
     println("Finalizing")
-    sleep(1)
+    # sleep(1)
     for i in 1:torc_num_workers-1
-        task = Dict("self" => "none")
-        push!(torc_q, task)
+        final_task[i]["self"] = "none"
+        push!(torc_q, final_task[i])
     end
 end
 
@@ -186,7 +227,6 @@ function torc_finalize()
 end
 
 function torc_launch(f)
-    # f()
     nthreads = Threads.nthreads()
     @threads for i in 0:nthreads-1
         if i == 0
