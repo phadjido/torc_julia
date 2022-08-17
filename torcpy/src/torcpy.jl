@@ -3,7 +3,7 @@ module torcpy
 using ConcurrentCollections
 using Base.Threads
 
-function torc_hello()
+function hello()
     print("Hello World...!")
 end
 
@@ -255,7 +255,14 @@ function launch(f)
    # end
 end
 
+function start(f)
+    init()
+    launch(f)
+    finalize()
+end
 
+
+# map function
 function tmap(f, seq...)
     l = length(seq[1])
     qid = [-1 for _ in 1:l]
@@ -271,7 +278,8 @@ function tmap(f, seq...)
 
     res = Vector{Any}()
     for t in t_all
-        push!(res, t["out"])
+        # push!(res, t["out"])
+        push!(res, result(t))
     end
     return res
 end
@@ -280,7 +288,7 @@ torc_task = submit
 torc_waitall = waitall
 torc_map = tmap
 
-export gettime, node_id, submit, waitall, init, finalize, launch, tmap, input, result, torc_task, torc_waitall, torc_map
+export gettime, node_id, submit, waitall, init, finalize, launch, start, tmap, input, result, torc_task, torc_waitall, torc_map
 
 
 end # module

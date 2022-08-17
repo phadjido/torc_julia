@@ -5,4 +5,4 @@ include("torcpy/src/torcpy.jl")
 
 println("Hello world")
 
-torcpy.torc_hello()
+torcpy.hello()

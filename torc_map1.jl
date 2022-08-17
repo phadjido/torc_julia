@@ -6,8 +6,7 @@ include("torcpy/src/torcpy.jl")
 function slave(inp)
     sleep(1)
     out=sqrt(inp)
-    println("slave inp=", inp, " out=", out, " ...on node ", torcpy.torc_node_id())
-    # println("torc_self=", torcpy.torc_self())
+    println("slave inp=", inp, " out=", out, " ...on node ", torcpy.node_id())
     return out
 end
 
@@ -15,9 +14,9 @@ function app_main()
     ntasks = 4
     sequence = [i for i in 1:ntasks]
 
-    t0=torcpy.torc_gettime()
-    res = torcpy.torc_map(slave, sequence)
-    t1=torcpy.torc_gettime()
+    t0=torcpy.gettime()
+    res = torcpy.tmap(slave, sequence)
+    t1=torcpy.gettime()
 
     i=1
     for r in res
@@ -29,9 +28,7 @@ function app_main()
 end
 
 function main()
-    torcpy.torc_init()
-    torcpy.torc_launch(app_main)
-    torcpy.torc_finalize()
+    torcpy.start(app_main)
 end
 
 

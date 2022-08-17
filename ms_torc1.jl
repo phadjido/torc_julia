@@ -7,7 +7,7 @@ function slave(inp)
     sleep(1)
     out=sqrt(inp)
     println("slave inp=", inp, " out=", out, " ...on node ", torcpy.node_id())
-    # println("torc_self=", torcpy.torc_self())
+    # println("self=", torcpy.self())
     return out
 end
 
@@ -39,9 +39,10 @@ end
 
 
 function main()
-    torcpy.init()
-    torcpy.launch(app_main)
-    torcpy.finalize()
+    torcpy.start(app_main)
+    # torcpy.init()
+    # torcpy.launch(app_main)
+    # torcpy.finalize()
 end
 
 

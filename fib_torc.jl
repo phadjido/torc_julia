@@ -3,7 +3,6 @@
 
 include("torcpy/src/torcpy.jl")
 
-
 function fib(n)
     sleep(1)
     if n == 0
@@ -18,30 +17,28 @@ function fib(n)
             result2=fib(n_2)
             result=result1+result2
         else
-            task1 = torcpy.torc_task(-1, fib, n_1)
-            task2 = torcpy.torc_task(-1, fib, n_2)
+            task1 = torcpy.submit(-1, fib, n_1)
+            task2 = torcpy.submit(-1, fib, n_2)
             torcpy.torc_waitall()
-            result = task1["out"]+task2["out"]
+            # result = task1["out"]+task2["out"]
+            result = torcpy.result(task1)+torcpy.result(task2)
         end
     end
     return result
 end
 
-
 function app_main()
     n = 6
-    t0 = torcpy.torc_gettime()
+    t0 = torcpy.gettime()
     res = fib(n)
-    t1 = torcpy.torc_gettime()
+    t1 = torcpy.gettime()
     println("fib(", n, ")=", res)
     println("elapsed time=", t1-t0)
 end
 
 
 function main()
-    torcpy.torc_init()
-    torcpy.torc_launch(app_main)
-    torcpy.torc_finalize()
+    torcpy.start(app_main)
 end
 
 
