@@ -3,6 +3,14 @@
 + minimal torcpy
 + task for finalizing app
 + nested tasks / scheduler
-- better interface
++ better interface
+
+- multi-level queue
+- qid
+- callback
+- async callback
+
 - tests
+
+
 - initial mpi version 
