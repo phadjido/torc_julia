@@ -1,10 +1,12 @@
 function f(a, x)
     println("a=", a, ", x=", x)
+    return (a+x)*a
 end
 
 function callfun(qid, fun, args...)
     println("callfun:", qid, " ", fun, " ", args)
-    fun(args...)
+    r = fun(args...)
+    return r
 end
 
 function torc_map(f, args...)
@@ -34,7 +36,8 @@ function torc_map(f, args...)
     #    exit(1)
     #end
     # map(callfun, qid, fx, new_args...)
-    map(callfun, qid, fx, args...)
+    r = map(callfun, qid, fx, args...)
+    print(r)
 end
 
 function main()

@@ -3,15 +3,6 @@ module torcpy
 using ConcurrentCollections
 using Base.Threads
 
-export torc_gettime
-export torc_hello
-export torc_node_id
-export torc_task
-export torc_waitall
-export torc_init
-export torc_finalize
-export torc_launch 
-
 function torc_hello()
     print("Hello World...!")
 end
@@ -247,4 +238,30 @@ function torc_launch(f)
    # end
 end
 
+
+function torc_map(f, seq...)
+    l = length(seq[1])
+    qid = [-1 for _ in 1:l]
+    fx = [f for _ in 1:l]
+
+    println("seq=", seq)
+    println("qid=", qid)
+    println("fx=", fx)
+
+    t_all = map(torc_task, qid, fx, seq...)
+    torc_waitall()
+
+
+    res = Vector{Any}()
+    for t in t_all
+        push!(res, t["out"])
+    end
+    return res
+end
+
+export torc_gettime, torc_node_id, torc_task, torc_waitall, torc_init, torc_finalize, torc_launch, torc_map
+
+
 end # module
+
+
