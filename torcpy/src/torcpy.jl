@@ -14,52 +14,66 @@ torc_tls_curr_task_array = Array{Ptr}(undef, Threads.nthreads())
 torc_tls_id_array = [-1 for i = 1:Threads.nthreads()]
 torc_deps_lock = SpinLock()
 
+torc_last_qid = -1
 torc_executed = 0
 torc_created = 0
 torc_stats_lock = SpinLock()
 
 # timer
-function torc_gettime()
+function gettime()
     t = time_ns()*1e-9
     return t
 end
 
 
 # tls
-function torc_tls_get_curr_task()
+function _torc_tls_get_curr_task()
    tid = threadid()
    ptr = torc_tls_curr_task_array[tid]
    task = unsafe_pointer_to_objref(ptr)
    return task
 end
 
-function torc_tls_set_curr_task(task)
+function _torc_tls_set_curr_task(task)
    tid = threadid()
    # println("calling torc_tls_self_curr_task", task)
    torc_tls_curr_task_array[tid] = pointer_from_objref(task)
    # println("torc_tls_curr_task_array=", torc_tls_curr_task_array)
 end
 
-function torc_tls_get_id()
+function _torc_tls_get_id()
    tid = threadid()
    return torc_tls_id_array[tid]
 end
 
-function torc_tls_set_id(id)
+function _torc_tls_set_id(id)
    tid = threadid()
    torc_tls_id_array[tid] = id
 end
 
-function torc_self()
+function self()
    return torc_tls_get_curr_task()
 end
 
-function torc_node_id()
+function node_id()
     return 0
 end
 
-function torc_num_nodes()
+function num_nodes()
     return 1
+end
+
+# task
+struct TaskT
+    desc::Dict{Any}
+end
+
+function input(t::TaskT)
+    return t.desc["args"]
+end
+
+function result(t::TaskT)
+    return t.desc["out"]
 end
 
 
@@ -67,12 +81,12 @@ end
 function do_work(task)
     global torc_executed
 
-    torc_tls_set_curr_task(task)
+    _torc_tls_set_curr_task(task)
 
     f = task["f"]
-    a = task["inp"]
+    a = task["args"]
     y = f(a...)
-    task["out"] = y
+    task["out"] = deepcopy(y)  # check
 
     parent_id = task["parent"]
     parent = unsafe_pointer_to_objref(parent_id)
@@ -113,17 +127,17 @@ function worker(arg)
     end
 end
 
-function torc_task(qid, f, args...)
+function submit(qid, f, args...)
     global torc_created
     task = Dict()
-    task["inp"] = deepcopy(args) # firstprivate
+    task["args"] = deepcopy(args) # firstprivate
     task["f"] = f
     task["out"] = 0
     task["self"] = pointer_from_objref(task)
-    task["homenode"] = torc_node_id()
+    task["homenode"] = node_id()
     task["deps"] = 0
 
-    parent = torc_tls_get_curr_task()
+    parent = _torc_tls_get_curr_task()
     task["parent"] = pointer_from_objref(parent)
     lock(torc_deps_lock)
     parent["deps"] += 1
@@ -134,12 +148,15 @@ function torc_task(qid, f, args...)
     unlock(torc_stats_lock)
 
     push!(torc_q, task)
-    return task
+
+#    return task
+    taskobj = TaskT(task)
+    return taskobj
 end
 
-function torc_waitall()
+function waitall()
     global torc_executed
-    self = torc_tls_get_curr_task()
+    self = _torc_tls_get_curr_task()
     task = nothing  # not required
 
     while true
@@ -175,26 +192,26 @@ function torc_waitall()
         end
     end
 
-    torc_tls_set_curr_task(self)
+    _torc_tls_set_curr_task(self)
 
 end
 
 # initialization, launching and finalization
 main_task = Dict()
 
-function torc_init()
-    torc_tls_set_id(0)
+function init()
+    _torc_tls_set_id(0)
 
-    main_task["inp"] = 0
+    main_task["args"] = 0
     main_task["f"] = 0 
     main_task["out"] = 0
-    main_task["homenode"] = torc_node_id()
+    main_task["homenode"] = node_id()
     main_task["deps"] = 0
     main_task["self"] = pointer_from_objref(main_task)
     main_task["parent"] = UInt64(0)
-    torc_tls_set_curr_task(main_task)
+    _torc_tls_set_curr_task(main_task)
 
-    # torc_last_qid=torc_node_id()
+    # torc_last_qid=node_id()
 
     #if torc_num_nodes() == 1:
     #    torc_use_server = False
@@ -212,12 +229,12 @@ function _torc_finalize()
     end
 end
 
-function torc_finalize()
+function finalize()
     println("created=", torc_created)
     println("executed=", torc_executed)
 end
 
-function torc_launch(f)
+function launch(f)
     nthreads = Threads.nthreads()
     @threads for i in 0:nthreads-1
         if i == 0
@@ -239,7 +256,7 @@ function torc_launch(f)
 end
 
 
-function torc_map(f, seq...)
+function tmap(f, seq...)
     l = length(seq[1])
     qid = [-1 for _ in 1:l]
     fx = [f for _ in 1:l]
@@ -248,8 +265,8 @@ function torc_map(f, seq...)
     println("qid=", qid)
     println("fx=", fx)
 
-    t_all = map(torc_task, qid, fx, seq...)
-    torc_waitall()
+    t_all = map(submit, qid, fx, seq...)
+    waitall()
 
 
     res = Vector{Any}()
@@ -259,9 +276,12 @@ function torc_map(f, seq...)
     return res
 end
 
-export torc_gettime, torc_node_id, torc_task, torc_waitall, torc_init, torc_finalize, torc_launch, torc_map
+torc_task = submit
+torc_waitall = waitall
+torc_map = tmap
+
+export gettime, node_id, submit, waitall, init, finalize, launch, tmap, input, result, torc_task, torc_waitall, torc_map
 
 
 end # module
-
 
