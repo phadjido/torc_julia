@@ -4,12 +4,11 @@
 + task for finalizing app
 + nested tasks / scheduler
 + better interface
-
-- multi-level queue
-- qid
++ multi-level queue
 - callback
 - async callback
 
+- qid
 - tests
 
 
