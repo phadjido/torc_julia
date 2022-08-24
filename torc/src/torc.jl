@@ -91,22 +91,54 @@ end
 function _do_work(task)
     global torc_executed
 
+    if num_nodes() > 1
+        time.sleep(TORC_TASK_YIELDTIME)
+    end
+
     _torc_tls_set_curr_task(task)
 
     f = task["f"]
     a = task["args"]
+
     y = f(a...)
-    task["out"] = deepcopy(y)  # check
 
-    parent_id = task["parent"]
-    parent = unsafe_pointer_to_objref(parent_id)
-    lock(torc_deps_lock)
-    parent["deps"] -= 1
-    unlock(torc_deps_lock)
+    if node_id() == task["homenode"]
 
-    lock(torc_stats_lock)
-    torc_executed += 1
-    unlock(torc_stats_lock)
+        task["out"] = deepcopy(y)  # check
+
+        parent_id = task["parent"]
+        parent = unsafe_pointer_to_objref(parent_id)
+ 
+        lock(torc_deps_lock)
+        parent["deps"] -= 1
+        unlock(torc_deps_lock)
+
+        # trigger the callback function
+        cb_task = task["cbtask"]
+        if cb_task != nothing
+            cb_task["args"] = TaskT(task)
+            if task["async_callback"]
+                enqueue(cb_task["level"], cb_task)
+            else
+                f = cb_task["f"]
+                a = cb_task["args"]
+                y = f(a)
+                if task["counted"]
+                    lock(torc_stats_lock)
+                    torc_executed += 1
+                    unlock(torc_stats_lock)
+                end
+            end
+        end
+    else
+        # nothing for the moment
+    end
+
+    if task["counted"]
+        lock(torc_stats_lock)
+        torc_executed += 1
+        unlock(torc_stats_lock)
+    end
 end
 
 function worker(arg)
@@ -121,7 +153,7 @@ function worker(arg)
                 # try to steal
                 break
             else
-                if task["self"] == "none"
+                if task["mytask"] == "none"
                     break
                 end
             end
@@ -129,40 +161,85 @@ function worker(arg)
         end
 
         if task == nothing
-        elseif task["self"] == "none"
+        elseif task["mytask"] == "none"
             break
         end
     end
 end
 
-function submit(qid, f, args...)
+function submit(f, args...; qid=-1, callback=nothing, async_callback=true, counted=true)
     global torc_created
 
     task = Dict()
-    task["args"] = deepcopy(args) # firstprivate
+    task["mytask"] = pointer_from_objref(task)
     task["f"] = f
-    task["out"] = 0
-    task["self"] = pointer_from_objref(task)
+    task["cb"] = callback
+    task["async_callback"] = async_callback
+    task["args"] = deepcopy(args) # firstprivate
+    task["out"] = nothing
     task["homenode"] = node_id()
     task["deps"] = 0
+    task["counted"] = counted
 
     parent = _torc_tls_get_curr_task()
-    task["parent"] = pointer_from_objref(parent)
-
     task_level = parent["level"] + 1
     if task_level >= TORC_QUEUE_LEVELS
         task_level = TORC_QUEUE_LEVELS - 1
     end
     task["level"] = task_level
 
-    lock(torc_deps_lock)
-    parent["deps"] += 1
-    unlock(torc_deps_lock)
 
+    cb_task = nothing
+    if callback != nothing
+        cb_task = Dict()
+        cb_task["mytask"] = pointer_from_objref(cb_task)
+        cb_task["f"] = callback
+        cb_task["args"] = nothing
+        cb_task["out"] = nothing
+        cb_task["homenode"] = node_id()
+        cb_task["deps"] = 0
+        cb_task["counted"] = counted
+        cb_task["cbtask"] = nothing
+        cb_task["level"] = task_level
 
-    lock(torc_stats_lock)
-    torc_created += 1
-    unlock(torc_stats_lock)
+    end
+
+    if qid != nothing
+        task["parent"] = pointer_from_objref(parent)
+        lock(torc_deps_lock)
+        parent["deps"] += 1
+        unlock(torc_deps_lock)
+
+        if counted
+            lock(torc_stats_lock)
+            torc_created += 1
+            unlock(torc_stats_lock)
+        end
+
+        if callback != nothing
+            println("callback != nothing")
+            cb_task["parent"] = id(parent)
+
+            if counted
+                lock(torc_stats_lock)
+                torc_created += 1
+                unlock(torc_stats_lock)
+            end
+
+            if async_callback
+                lock(torc_deps_lock)
+                parent["deps"] += 1
+                unlock(torc_deps_lock)
+            end
+
+            task["cbtask"] = cb_task
+        else
+            task["cbtask"] = nothing
+        end
+    else
+        return
+    end
+
 
     # push!(torc_q, task)
     push!(torc_q[task_level], task)
@@ -233,12 +310,12 @@ main_task = Dict()
 function init()
     _torc_tls_set_id(0)
 
+    main_task["mytask"] = pointer_from_objref(main_task)
     main_task["args"] = 0
     main_task["f"] = 0 
-    main_task["out"] = 0
+    main_task["out"] = nothing
     main_task["homenode"] = node_id()
     main_task["deps"] = 0
-    main_task["self"] = pointer_from_objref(main_task)
     main_task["parent"] = UInt64(0)
     main_task["level"] = 0
     _torc_tls_set_curr_task(main_task)
@@ -257,7 +334,7 @@ function _torc_finalize()
     println("Finalizing")
     # sleep(1)
     for i in 1:torc_num_workers-1
-        final_task[i]["self"] = "none"
+        final_task[i]["mytask"] = "none"
         push!(torc_q[TORC_QUEUE_LEVELS], final_task[i])
     end
 end
@@ -298,14 +375,15 @@ end
 # map function
 function tmap(f, seq...)
     l = length(seq[1])
-    qid = [-1 for _ in 1:l]
+    # qid = [-1 for _ in 1:l]
     fx = [f for _ in 1:l]
 
     println("seq=", seq)
-    println("qid=", qid)
+    # println("qid=", qid)
     println("fx=", fx)
 
-    t_all = map(submit, qid, fx, seq...)
+    # t_all = map(submit, qid, fx, seq...)
+    t_all = map(submit, fx, seq...)
     waitall()
 
 

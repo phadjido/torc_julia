@@ -21,7 +21,7 @@ function app_main()
     sequence = 1:ntasks
     println("sequence=", sequence)
     for i in sequence
-        task = torc.submit(-1, slave, i)
+        task = torc.submit(slave, i)
         push!(t_all, task)
     end
 
