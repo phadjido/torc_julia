@@ -1,12 +1,12 @@
 #push!(LOAD_PATH, pwd())
-#import torcpy
+#import torc
 
-include("torcpy/src/torcpy.jl")
+include("torc/src/torc.jl")
 
 function slave(inp)
     sleep(1)
     out=sqrt(inp[1])
-    println("slave inp=", inp, " out=", out, " ...on node ", torcpy.node_id())
+    println("slave inp=", inp, " out=", out, " ...on node ", torc.node_id())
     return out
 end
 
@@ -14,24 +14,24 @@ end
 function app_main()
     t_all = []
 
-    t0=torcpy.gettime()
+    t0=torc.gettime()
     ntasks = 4
 
     ii = [1, 2, 3, 4]
     sequence = 1:ntasks
     println("sequence=", sequence)
     for i in sequence
-        task = torcpy.submit(-1, slave, ii)
+        task = torc.submit(-1, slave, ii)
         ii[1] += 1
         push!(t_all, task)
     end
 
-    torcpy.waitall()
-    t1=torcpy.gettime()
+    torc.waitall()
+    t1=torc.gettime()
 
     for task in t_all
         # println("Received: f(", task["inp"], ")=", task["out"])
-        println("Received: f(", torcpy.input(task), ")=", torcpy.result(task))
+        println("Received: f(", torc.input(task), ")=", torc.result(task))
     end
 
     println("Elapsed time=", t1-t0, " s")
@@ -39,7 +39,7 @@ end
 
 
 function main()
-    torcpy.start(app_main)
+    torc.start(app_main)
 end
 
 

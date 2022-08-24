@@ -1,4 +1,4 @@
-module torcpy
+module torc
 
 using ConcurrentCollections
 using Base.Threads

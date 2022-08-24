@@ -1,8 +1,8 @@
 #push!(LOAD_PATH, pwd())
-#import torcpy
+#import torc
 
-include("torcpy/src/torcpy.jl")
+include("torc/src/torc.jl")
 
 println("Hello world")
 
-torcpy.hello()
+torc.hello()

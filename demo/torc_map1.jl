@@ -1,12 +1,13 @@
 #push!(LOAD_PATH, pwd())
-#import torcpy
+#import torc
 
-include("torcpy/src/torcpy.jl")
+using Base.Threads
+include("torc/src/torc.jl")
 
 function slave(inp)
     sleep(1)
     out=sqrt(inp)
-    println("slave inp=", inp, " out=", out, " ...on node ", torcpy.node_id())
+    println("slave inp=", inp, " out=", out, " ...on node ", torc.node_id(), " tid =", threadid())
     return out
 end
 
@@ -14,9 +15,9 @@ function app_main()
     ntasks = 4
     sequence = [i for i in 1:ntasks]
 
-    t0=torcpy.gettime()
-    res = torcpy.tmap(slave, sequence)
-    t1=torcpy.gettime()
+    t0=torc.gettime()
+    res = torc.tmap(slave, sequence)
+    t1=torc.gettime()
 
     i=1
     for r in res
@@ -28,7 +29,7 @@ function app_main()
 end
 
 function main()
-    torcpy.start(app_main)
+    torc.start(app_main)
 end
 
 
