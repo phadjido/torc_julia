@@ -7,11 +7,21 @@ function hello()
     print("Hello World...!")
 end
 
+
+# constants
+TORC_QUEUE_LEVELS = 10
+
+# environment variables
+TORC_WORKER_YIELDTIME = 0.1
+
 # module data
-torc_q = ConcurrentQueue{Any}();
+# torc_q = 
+ConcurrentQueue{Any}();
+
+torc_q = [ConcurrentQueue{Any}() for i=1:TORC_QUEUE_LEVELS+1]
 torc_num_workers = Threads.nthreads();
 torc_tls_curr_task_array = Array{Ptr}(undef, Threads.nthreads())
-torc_tls_id_array = [-1 for i = 1:Threads.nthreads()]
+torc_tls_id_array = [-1 for i=1:Threads.nthreads()]
 torc_deps_lock = SpinLock()
 
 torc_last_qid = -1
@@ -78,7 +88,7 @@ end
 
 
 # task management
-function do_work(task)
+function _do_work(task)
     global torc_executed
 
     _torc_tls_set_curr_task(task)
@@ -106,18 +116,16 @@ function worker(arg)
 
     while true
         while true
-            task = maybepopfirst!(torc_q)
+            task = dequeue()
             if task == nothing
-                # println(tid, " ... queue is empty")
-                sleep(0.1)
+                # try to steal
                 break
             else
-                task = something(task)
                 if task["self"] == "none"
                     break
                 end
             end
-            do_work(task)
+            _do_work(task)
         end
 
         if task == nothing
@@ -129,6 +137,7 @@ end
 
 function submit(qid, f, args...)
     global torc_created
+
     task = Dict()
     task["args"] = deepcopy(args) # firstprivate
     task["f"] = f
@@ -139,19 +148,52 @@ function submit(qid, f, args...)
 
     parent = _torc_tls_get_curr_task()
     task["parent"] = pointer_from_objref(parent)
+
+    task_level = parent["level"] + 1
+    if task_level >= TORC_QUEUE_LEVELS
+        task_level = TORC_QUEUE_LEVELS - 1
+    end
+    task["level"] = task_level
+
     lock(torc_deps_lock)
     parent["deps"] += 1
     unlock(torc_deps_lock)
+
 
     lock(torc_stats_lock)
     torc_created += 1
     unlock(torc_stats_lock)
 
-    push!(torc_q, task)
+    # push!(torc_q, task)
+    push!(torc_q[task_level], task)
 
 #    return task
     taskobj = TaskT(task)
     return taskobj
+end
+
+function dequeue()
+    task = nothing
+
+    # Extract a task from a queue
+    for i=1:TORC_QUEUE_LEVELS
+        task = maybepopfirst!(torc_q[i])
+        if task == nothing
+            continue
+        else
+            task = something(task)
+            return task
+        end
+    end
+
+    # check also the special queue for termination signal
+    task = maybepopfirst!(torc_q[TORC_QUEUE_LEVELS+1])
+    if task == nothing
+        sleep(TORC_WORKER_YIELDTIME)
+    else
+        task = something(task)
+    end
+    return task
 end
 
 function waitall()
@@ -169,26 +211,15 @@ function waitall()
         end
 
         while true
-            task = maybepopfirst!(torc_q)
+            task = dequeue()
+
             if task == nothing
-                sleep(0.1)
                 break
-
-                #if TORC_STEALING_ENABLED:
-                #    task = torc_steal()
-                #    if task["type"] == "nowork":
-                #        time.sleep(0.01)
-                #        break
-                #    else:
-                #        pass
-                #else:
-                #    break
             else
-                task = something(task)
+                # task = something(task)
                 # print("task[self]=", task)
-                do_work(task)
+                _do_work(task)
             end
-
         end
     end
 
@@ -209,12 +240,14 @@ function init()
     main_task["deps"] = 0
     main_task["self"] = pointer_from_objref(main_task)
     main_task["parent"] = UInt64(0)
+    main_task["level"] = 0
     _torc_tls_set_curr_task(main_task)
 
     # torc_last_qid=node_id()
 
-    #if torc_num_nodes() == 1:
+    #if torc_num_nodes() == 1
     #    torc_use_server = False
+    #end
 end
 
 
@@ -225,7 +258,7 @@ function _torc_finalize()
     # sleep(1)
     for i in 1:torc_num_workers-1
         final_task[i]["self"] = "none"
-        push!(torc_q, final_task[i])
+        push!(torc_q[TORC_QUEUE_LEVELS], final_task[i])
     end
 end
 

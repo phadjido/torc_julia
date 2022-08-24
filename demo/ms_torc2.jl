@@ -1,7 +1,7 @@
-#push!(LOAD_PATH, pwd())
+#push!(LOAD_PATH, ".." * pwd())
 #import torc
 
-include("torc/src/torc.jl")
+include("../torc/src/torc.jl")
 
 function slave(inp)
     sleep(1)
