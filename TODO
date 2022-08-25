@@ -5,8 +5,8 @@
 + nested tasks / scheduler
 + better interface
 + multi-level queue
-- callback
-- async callback
++ callback
++ async callback
 
 - qid
 - tests
