@@ -97,9 +97,16 @@ function _do_work(task)
 
     _torc_tls_set_curr_task(task)
 
+    # println("executing task=", task)
+
     f = task["f"]
     a = task["args"]
 
+    #if task["iscb"]
+    #    y = f(a)
+    #else
+    #    y = f(a...)
+    #end
     y = f(a...)
 
     if node_id() == task["homenode"]
@@ -116,13 +123,13 @@ function _do_work(task)
         # trigger the callback function
         cb_task = task["cbtask"]
         if cb_task != nothing
-            cb_task["args"] = TaskT(task)
+            cb_task["args"] = vcat(TaskT(task))  # vcat to transform to varargs
             if task["async_callback"]
                 enqueue(cb_task["level"], cb_task)
             else
                 f = cb_task["f"]
                 a = cb_task["args"]
-                y = f(a)
+                y = f(a...)
                 if task["counted"]
                     lock(torc_stats_lock)
                     torc_executed += 1
@@ -180,6 +187,7 @@ function submit(f, args...; qid=-1, callback=nothing, async_callback=true, count
     task["homenode"] = node_id()
     task["deps"] = 0
     task["counted"] = counted
+    task["iscb"] = false
 
     parent = _torc_tls_get_curr_task()
     task_level = parent["level"] + 1
@@ -201,7 +209,7 @@ function submit(f, args...; qid=-1, callback=nothing, async_callback=true, count
         cb_task["counted"] = counted
         cb_task["cbtask"] = nothing
         cb_task["level"] = task_level
-
+        cb_task["iscb"] = true
     end
 
     if qid != nothing
@@ -217,8 +225,8 @@ function submit(f, args...; qid=-1, callback=nothing, async_callback=true, count
         end
 
         if callback != nothing
-            println("callback != nothing")
-            cb_task["parent"] = id(parent)
+            # println("callback != nothing")
+            cb_task["parent"] = pointer_from_objref(parent)
 
             if counted
                 lock(torc_stats_lock)
@@ -271,6 +279,10 @@ function dequeue()
         task = something(task)
     end
     return task
+end
+
+function enqueue(level, task)
+    push!(torc_q[level], task)    
 end
 
 function waitall()
