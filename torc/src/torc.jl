@@ -2,6 +2,7 @@ module torc
 
 using ConcurrentCollections
 using Base.Threads
+using MPI
 
 function hello()
     print("Hello World...!")
@@ -28,6 +29,16 @@ torc_last_qid = -1
 torc_executed = 0
 torc_created = 0
 torc_stats_lock = SpinLock()
+
+
+# mpi
+MPI.Init()
+
+torc_comm = nothing  # MPI.COMM_WORLD
+# size = MPI.Comm_size(comm)
+# rank = MPI.Comm_rank(comm)
+
+
 
 # timer
 function gettime()
@@ -320,6 +331,11 @@ end
 main_task = Dict()
 
 function init()
+    global torc_comm
+    MPI.Init()
+    torc_comm = MPI.COMM_WORLD
+
+
     _torc_tls_set_id(0)
 
     main_task["mytask"] = pointer_from_objref(main_task)
@@ -367,6 +383,9 @@ function launch(f)
            worker(i)
         end
     end
+
+
+   MPI.Finalize()
 
    #@sync begin
    #     Threads.@spawn begin
