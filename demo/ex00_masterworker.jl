@@ -25,7 +25,7 @@ function app_main()
     t1=torc.gettime()
 
     for t in tasks
-        println("Received: f(", torc.input(task), ")=", torc.result(task))
+        println("Received: f(", torc.input(t), ")=", torc.result(t))
     end
 
     println("Elapsed time=", t1-t0, " s")
