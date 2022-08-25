@@ -12,13 +12,17 @@ end
 
 
 function app_main()
-    ntasks = 4
+    ntasks = 1
     sequence = 1:ntasks
 
+    println("app_main...")
     t0=torc.gettime()
     tasks = []
+
+    # f = x -> x^2
+
     for i in sequence
-        task = torc.submit(work, i)
+        task = torc.submit(work, i, qid=1)
         push!(tasks, task)
     end
     torc.wait()

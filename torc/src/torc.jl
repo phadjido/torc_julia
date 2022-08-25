@@ -10,9 +10,14 @@ end
 
 
 # constants
+TORC_SERVER_TAG = 100
+TORC_STEAL_RESPONSE_TAG = 101
+TORC_TASK_YIELDTIME = 0.0001
 TORC_QUEUE_LEVELS = 10
 
 # environment variables
+TORC_STEALING_ENABLED = false
+TORC_SERVER_YIELDTIME = 0.1
 TORC_WORKER_YIELDTIME = 0.1
 
 # module data
@@ -29,12 +34,11 @@ torc_last_qid = -1
 torc_executed = 0
 torc_created = 0
 torc_stats_lock = SpinLock()
-
+torc_exit_flag = false
 
 # mpi
-MPI.Init()
-
-torc_comm = nothing  # MPI.COMM_WORLD
+# provided = MPI.Init_thread(MPI.THREAD_MULTIPLE)
+torc_comm = nothing # MPI.COMM_WORLD # nothing  # MPI.COMM_WORLD
 # size = MPI.Comm_size(comm)
 # rank = MPI.Comm_rank(comm)
 
@@ -77,11 +81,11 @@ function self()
 end
 
 function node_id()
-    return 0
+    return MPI.Comm_rank(torc_comm)
 end
 
 function num_nodes()
-    return 1
+    return MPI.Comm_size(torc_comm)
 end
 
 # task
@@ -102,22 +106,16 @@ end
 function _do_work(task)
     global torc_executed
 
-    if num_nodes() > 1
-        time.sleep(TORC_TASK_YIELDTIME)
-    end
+    #if num_nodes() > 1
+    #    sleep(TORC_TASK_YIELDTIME)
+    #end
 
     _torc_tls_set_curr_task(task)
 
-    # println("executing task=", task)
+    println("executing task=", task)
 
     f = task["f"]
     a = task["args"]
-
-    #if task["iscb"]
-    #    y = f(a)
-    #else
-    #    y = f(a...)
-    #end
     y = f(a...)
 
     if node_id() == task["homenode"]
@@ -149,6 +147,16 @@ function _do_work(task)
             end
         end
     else
+        task["out"] = y
+        dest = task["homenode"]
+
+        task["type"] = "answer"
+        # avoid redundant byte transfers (del some keys)
+        tag=TORC_SERVER_TAG
+        println(node_id(), ":sending answer to dest=", dest) 
+        println(node_id(), ":sending answer ==", task)
+        MPI.send(task, dest, tag, torc_comm)
+
         # nothing for the moment
     end
 
@@ -185,11 +193,132 @@ function worker(arg)
     end
 end
 
+final_task = [Dict() for i=1:torc_num_workers]
+
+function _terminate_workers()
+    println("Finalizing")
+    # sleep(1)
+    for i in 1:torc_num_workers-1
+        final_task[i]["mytask"] = "none"
+        push!(torc_q[TORC_QUEUE_LEVELS], final_task[i])
+    end
+    println("Finalized")
+end
+
+terminate_task = Dict()
+
+function _terminate_nodes()
+    terminate_task["type"] = "exit"
+
+    # disable_stealing()
+
+    nodes = num_nodes()
+    for i=0:nodes-1
+        dest = i
+        tag = TORC_SERVER_TAG
+        println("sending terminate_task to dest=", dest)
+        status = MPI.send(terminate_task, dest, tag, torc_comm)
+        println("sent terminate_task to dest=", dest)
+    end
+end
+
+
+function server()
+    global torc_exit_flag, torc_executed
+
+    # torc_tls.id = -1
+
+    status = nothing
+
+    while true
+        source = MPI.MPI_ANY_SOURCE
+        tag = TORC_SERVER_TAG
+        while true
+            # println("probing...")
+            ready, status = MPI.Iprobe(source, tag, torc_comm)
+            if ready
+                # println(node_id(), ": got message")
+                break
+            end
+            # sleep(TORC_SERVER_YIELDTIME)
+            sleep(0.1)
+        end
+
+        source_rank = status.source
+        source_tag = status.tag
+        sleep(1)
+        task, status = MPI.recv(source_rank, source_tag, torc_comm)
+
+        sleep(1)
+        println("server-", node_id(), ": received task=", task)  
+        source_rank = status.source
+        source_tag = status.tag
+
+        ttype = task["type"]
+
+        if ttype == "exit"
+            # Stop worker(s)
+            torc_exit_flag = true
+
+            # _terminate_workers()
+            break
+
+        elseif ttype == "enqueue"
+            # Enqueue task
+
+            task["source_rank"] = source_rank
+            task["source_tag"] = source_tag
+
+            # torc_q[0].put(task)
+            enqueue(task["level"], task)
+
+        elseif ttype == "answer"
+
+            task_ptr = task["mytask2"]
+            println("ok, processing answer..., ptr of real task=", Ptr{Nothing}(task_ptr))
+ 
+            real_task = unsafe_pointer_to_objref(Ptr{Nothing}(task["mytask2"]))
+            println("real_task=", real_task)
+
+            real_task["out"] = copy(task["out"])
+
+            # satisfy dependencies
+            parent_id = real_task["parent"]
+            parent = unsafe_pointer_to_objref(parent_id)
+            lock(torc_deps_lock)
+            parent["deps"] -= 1
+            # parent["completed"].append(real_task)
+            unlock(torc_deps_lock)
+
+            # trigger the callback function
+            cb_task = real_task["cbtask"]
+            if cb_task == nothing
+                cb_task["args"] = TaskT(real_task)
+                if real_task["async_callback"]
+                    enqueue(cb_task["level"], cb_task)
+                else
+                    cb_task["f"](cb_task["args"])
+                    if real_task["counted"]
+                        lock(torc_stats_lock)
+                        torc_executed += 1
+                        unlock(torc_stats_lock)
+                    end
+                end
+            end
+
+        else
+            println("Unknown task type")
+        end
+   end
+end
+
+
 function submit(f, args...; qid=-1, callback=nothing, async_callback=true, counted=true)
     global torc_created
 
     task = Dict()
     task["mytask"] = pointer_from_objref(task)
+    task["mytask2"] = UInt64(pointer_from_objref(task))
     task["f"] = f
     task["cb"] = callback
     task["async_callback"] = async_callback
@@ -211,7 +340,7 @@ function submit(f, args...; qid=-1, callback=nothing, async_callback=true, count
     cb_task = nothing
     if callback != nothing
         cb_task = Dict()
-        cb_task["mytask"] = pointer_from_objref(cb_task)
+        cb_task["mytask"] = UInt64(pointer_from_objref(cb_task))
         cb_task["f"] = callback
         cb_task["args"] = nothing
         cb_task["out"] = nothing
@@ -225,6 +354,7 @@ function submit(f, args...; qid=-1, callback=nothing, async_callback=true, count
 
     if qid != nothing
         task["parent"] = pointer_from_objref(parent)
+        # task["parent"] = UInt64(pointer_from_objref(parent))
         lock(torc_deps_lock)
         parent["deps"] += 1
         unlock(torc_deps_lock)
@@ -237,7 +367,7 @@ function submit(f, args...; qid=-1, callback=nothing, async_callback=true, count
 
         if callback != nothing
             # println("callback != nothing")
-            cb_task["parent"] = pointer_from_objref(parent)
+            cb_task["parent"] = UInt64(pointer_from_objref(parent))
 
             if counted
                 lock(torc_stats_lock)
@@ -259,13 +389,24 @@ function submit(f, args...; qid=-1, callback=nothing, async_callback=true, count
         return
     end
 
+    if node_id() == qid
+        # push!(torc_q[task_level], task)
+        enqueue(task_level, task)
+    else
+        task["type"] = "enqueue"
+        _send_desc_and_data(qid, task)
+    end
 
-    # push!(torc_q, task)
-    push!(torc_q[task_level], task)
-
-#    return task
+    println("submit: returning task=", task)
     taskobj = TaskT(task)
     return taskobj
+end
+
+
+function _send_desc_and_data(qid, task)
+    dest = qid
+    tag = TORC_SERVER_TAG
+    MPI.send(task, dest, tag, torc_comm)
 end
 
 function dequeue()
@@ -332,13 +473,15 @@ main_task = Dict()
 
 function init()
     global torc_comm
-    MPI.Init()
+    # MPI.Init()
+    # torc_comm = MPI.COMM_WORLD
+    provided = MPI.Init_thread(MPI.THREAD_MULTIPLE)
+    println("provided=", provided)
     torc_comm = MPI.COMM_WORLD
-
 
     _torc_tls_set_id(0)
 
-    main_task["mytask"] = pointer_from_objref(main_task)
+    main_task["mytask"] = UInt64(pointer_from_objref(main_task))
     main_task["args"] = 0
     main_task["f"] = 0 
     main_task["out"] = nothing
@@ -355,45 +498,53 @@ function init()
     #end
 end
 
-
-final_task = [Dict() for i=1:torc_num_workers]
-
-function _torc_finalize()
-    println("Finalizing")
-    # sleep(1)
-    for i in 1:torc_num_workers-1
-        final_task[i]["mytask"] = "none"
-        push!(torc_q[TORC_QUEUE_LEVELS], final_task[i])
-    end
-end
-
 function finalize()
     println("created=", torc_created)
     println("executed=", torc_executed)
 end
 
-function launch(f)
+function launch(main_function)
     nthreads = Threads.nthreads()
-    @threads for i in 0:nthreads-1
-        if i == 0
-           f()
-           _torc_finalize()
-        else
-           sleep(0.1)
-           worker(i)
+
+    if node_id() == 0
+        println("before barrier")
+        MPI.Barrier(torc_comm)
+        println("after barrier")
+
+        @threads for i in 0:nthreads-1
+            if i < nthreads-1
+                if i == 0
+                    main_function()
+                    println("terminate_nodes...")
+                    _terminate_nodes()
+                    println("terminate_workers...")
+                    _terminate_workers()
+                    println("after terminate_workers...")
+                else
+                    sleep(0.1)
+                    worker(i)
+                end
+            else
+                println("starting server")
+                server()
+            end
         end
-    end
+   else
+        MPI.Barrier(torc_comm)
+
+        @threads for i in 0:nthreads-1
+            if i < nthreads-1
+                sleep(0.1)
+                worker(i)
+            else
+                server()
+            end
+        end
+   end
 
 
    MPI.Finalize()
 
-   #@sync begin
-   #     Threads.@spawn begin
-   #         sleep(1)
-   #         worker(1)
-   #     end
-   #     f()
-   # end
 end
 
 function start(f)
