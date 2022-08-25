@@ -27,7 +27,7 @@ function app_main()
         push!(tasks, t)
     end
 
-    torc.waitall()
+    torc.wait()
     println("Sum=", sum_v)  # should be 285 = 0^2 + 1^2 + ... + 9^2
 end
 

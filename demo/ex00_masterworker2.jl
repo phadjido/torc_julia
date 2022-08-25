@@ -26,7 +26,7 @@ function app_main()
         push!(t_all, task)
     end
 
-    torc.waitall()
+    torc.wait()
     t1=torc.gettime()
 
     for task in t_all

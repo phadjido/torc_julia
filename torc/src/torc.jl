@@ -285,7 +285,7 @@ function enqueue(level, task)
     push!(torc_q[level], task)    
 end
 
-function waitall()
+function wait()
     global torc_executed
     self = _torc_tls_get_curr_task()
     task = nothing  # not required
@@ -396,8 +396,7 @@ function tmap(f, seq...)
 
     # t_all = map(submit, qid, fx, seq...)
     t_all = map(submit, fx, seq...)
-    waitall()
-
+    wait()
 
     res = Vector{Any}()
     for t in t_all
@@ -408,10 +407,14 @@ function tmap(f, seq...)
 end
 
 torc_task = submit
-torc_waitall = waitall
+torc_waitall = wait
 torc_map = tmap
 
-export gettime, node_id, submit, waitall, init, finalize, launch, start, tmap, input, result, torc_task, torc_waitall, torc_map
+export gettime, node_id, num_nodes
+export init, launch, finalize, start
+export submit, wait, tmap
+export input, result
+export torc_task, torc_waitall, torc_map
 
 
 end # module

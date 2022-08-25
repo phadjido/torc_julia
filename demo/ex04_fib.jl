@@ -19,8 +19,7 @@ function fib(n)
         else
             task1 = torc.submit(qid=-1, fib, n_1)
             task2 = torc.submit(qid=-1, fib, n_2)
-            torc.torc_waitall()
-            # result = task1["out"]+task2["out"]
+            torc.wait()
             result = torc.result(task1)+torc.result(task2)
         end
     end
