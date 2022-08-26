@@ -10,6 +10,7 @@ function work(x)
     return y
 end
 
+##3f = x -> x^2
 
 function app_main()
     ntasks = 1

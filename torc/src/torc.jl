@@ -37,10 +37,7 @@ torc_stats_lock = SpinLock()
 torc_exit_flag = false
 
 # mpi
-# provided = MPI.Init_thread(MPI.THREAD_MULTIPLE)
-torc_comm = nothing # MPI.COMM_WORLD # nothing  # MPI.COMM_WORLD
-# size = MPI.Comm_size(comm)
-# rank = MPI.Comm_rank(comm)
+torc_comm = nothing
 
 
 
@@ -123,7 +120,7 @@ function _do_work(task)
         task["out"] = deepcopy(y)  # check
 
         parent_id = task["parent"]
-        parent = unsafe_pointer_to_objref(parent_id)
+        parent = unsafe_pointer_to_objref(Ptr{Nothing}(parent_id))
  
         lock(torc_deps_lock)
         parent["deps"] -= 1
@@ -213,12 +210,18 @@ function _terminate_nodes()
     # disable_stealing()
 
     nodes = num_nodes()
-    for i=0:nodes-1
+    for i=nodes-1:-1:0
         dest = i
         tag = TORC_SERVER_TAG
-        println("sending terminate_task to dest=", dest)
-        status = MPI.send(terminate_task, dest, tag, torc_comm)
-        println("sent terminate_task to dest=", dest)
+        # println("sending terminate_task to dest=", dest)
+        req = MPI.isend(terminate_task, dest, tag, torc_comm)
+        # println("sent terminate_task to dest=", dest)
+        flag = false
+        while !flag
+            flag, status = MPI.Test!(req)
+            # println("flag=", flag)
+            yield()
+        end
     end
 end
 
@@ -242,15 +245,16 @@ function server()
             end
             # sleep(TORC_SERVER_YIELDTIME)
             sleep(0.1)
+            yield()
         end
 
         source_rank = status.source
         source_tag = status.tag
-        sleep(1)
+        # sleep(1)
         task, status = MPI.recv(source_rank, source_tag, torc_comm)
 
-        sleep(1)
-        println("server-", node_id(), ": received task=", task)  
+        # sleep(1)
+        # println("server-", node_id(), ": received task=", task)  
         source_rank = status.source
         source_tag = status.tag
 
@@ -260,7 +264,7 @@ function server()
             # Stop worker(s)
             torc_exit_flag = true
 
-            # _terminate_workers()
+            _terminate_workers()
             break
 
         elseif ttype == "enqueue"
@@ -274,17 +278,17 @@ function server()
 
         elseif ttype == "answer"
 
-            task_ptr = task["mytask2"]
+            task_ptr = task["mytask"]
             println("ok, processing answer..., ptr of real task=", Ptr{Nothing}(task_ptr))
  
-            real_task = unsafe_pointer_to_objref(Ptr{Nothing}(task["mytask2"]))
+            real_task = unsafe_pointer_to_objref(Ptr{Nothing}(task["mytask"]))
             println("real_task=", real_task)
 
             real_task["out"] = copy(task["out"])
 
             # satisfy dependencies
             parent_id = real_task["parent"]
-            parent = unsafe_pointer_to_objref(parent_id)
+            parent = unsafe_pointer_to_objref(Ptr{Nothing}(parent_id))
             lock(torc_deps_lock)
             parent["deps"] -= 1
             # parent["completed"].append(real_task)
@@ -292,7 +296,7 @@ function server()
 
             # trigger the callback function
             cb_task = real_task["cbtask"]
-            if cb_task == nothing
+            if cb_task != nothing
                 cb_task["args"] = TaskT(real_task)
                 if real_task["async_callback"]
                     enqueue(cb_task["level"], cb_task)
@@ -310,6 +314,7 @@ function server()
             println("Unknown task type")
         end
    end
+   println("server thread exits...", node_id())
 end
 
 
@@ -317,8 +322,7 @@ function submit(f, args...; qid=-1, callback=nothing, async_callback=true, count
     global torc_created
 
     task = Dict()
-    task["mytask"] = pointer_from_objref(task)
-    task["mytask2"] = UInt64(pointer_from_objref(task))
+    task["mytask"] = UInt64(pointer_from_objref(task))
     task["f"] = f
     task["cb"] = callback
     task["async_callback"] = async_callback
@@ -353,8 +357,7 @@ function submit(f, args...; qid=-1, callback=nothing, async_callback=true, count
     end
 
     if qid != nothing
-        task["parent"] = pointer_from_objref(parent)
-        # task["parent"] = UInt64(pointer_from_objref(parent))
+        task["parent"] = UInt64(pointer_from_objref(parent))
         lock(torc_deps_lock)
         parent["deps"] += 1
         unlock(torc_deps_lock)
@@ -366,7 +369,6 @@ function submit(f, args...; qid=-1, callback=nothing, async_callback=true, count
         end
 
         if callback != nothing
-            # println("callback != nothing")
             cb_task["parent"] = UInt64(pointer_from_objref(parent))
 
             if counted
@@ -473,8 +475,7 @@ main_task = Dict()
 
 function init()
     global torc_comm
-    # MPI.Init()
-    # torc_comm = MPI.COMM_WORLD
+
     provided = MPI.Init_thread(MPI.THREAD_MULTIPLE)
     println("provided=", provided)
     torc_comm = MPI.COMM_WORLD
@@ -527,6 +528,7 @@ function launch(main_function)
             else
                 println("starting server")
                 server()
+                println("server finishes")
             end
         end
    else
@@ -540,6 +542,8 @@ function launch(main_function)
                 server()
             end
         end
+
+        println(node_id(), ": node exits")
    end
 
 
