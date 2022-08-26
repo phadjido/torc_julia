@@ -17,8 +17,8 @@ TORC_QUEUE_LEVELS = 10
 
 # environment variables
 TORC_STEALING_ENABLED = false
-TORC_SERVER_YIELDTIME = 0.1
-TORC_WORKER_YIELDTIME = 0.1
+TORC_SERVER_YIELDTIME = 0.01
+TORC_WORKER_YIELDTIME = 0.01
 
 # module data
 # torc_q = 
@@ -109,7 +109,7 @@ function _do_work(task)
 
     _torc_tls_set_curr_task(task)
 
-    println("executing task=", task)
+    # println("executing task=", task)
 
     f = task["f"]
     a = task["args"]
@@ -150,8 +150,8 @@ function _do_work(task)
         task["type"] = "answer"
         # avoid redundant byte transfers (del some keys)
         tag=TORC_SERVER_TAG
-        println(node_id(), ":sending answer to dest=", dest) 
-        println(node_id(), ":sending answer ==", task)
+        # println(node_id(), ":sending answer to dest=", dest) 
+        # println(node_id(), ":sending answer ==", task)
         MPI.send(task, dest, tag, torc_comm)
 
         # nothing for the moment
@@ -193,13 +193,13 @@ end
 final_task = [Dict() for i=1:torc_num_workers]
 
 function _terminate_workers()
-    println("Finalizing")
+    # println("Finalizing")
     # sleep(1)
     for i in 1:torc_num_workers-1
         final_task[i]["mytask"] = "none"
         push!(torc_q[TORC_QUEUE_LEVELS], final_task[i])
     end
-    println("Finalized")
+    # println("Finalized")
 end
 
 terminate_task = Dict()
@@ -243,9 +243,8 @@ function server()
                 # println(node_id(), ": got message")
                 break
             end
-            # sleep(TORC_SERVER_YIELDTIME)
-            sleep(0.1)
-            yield()
+            sleep(TORC_SERVER_YIELDTIME)
+            # yield()
         end
 
         source_rank = status.source
@@ -279,10 +278,10 @@ function server()
         elseif ttype == "answer"
 
             task_ptr = task["mytask"]
-            println("ok, processing answer..., ptr of real task=", Ptr{Nothing}(task_ptr))
+            # println("ok, processing answer..., ptr of real task=", Ptr{Nothing}(task_ptr))
  
             real_task = unsafe_pointer_to_objref(Ptr{Nothing}(task["mytask"]))
-            println("real_task=", real_task)
+            # println("real_task=", real_task)
 
             real_task["out"] = copy(task["out"])
 
@@ -314,7 +313,7 @@ function server()
             println("Unknown task type")
         end
    end
-   println("server thread exits...", node_id())
+   # println("server thread exits...", node_id())
 end
 
 
@@ -399,7 +398,7 @@ function submit(f, args...; qid=-1, callback=nothing, async_callback=true, count
         _send_desc_and_data(qid, task)
     end
 
-    println("submit: returning task=", task)
+    # println("submit: returning task=", task)
     taskobj = TaskT(task)
     return taskobj
 end
@@ -477,7 +476,7 @@ function init()
     global torc_comm
 
     provided = MPI.Init_thread(MPI.THREAD_MULTIPLE)
-    println("provided=", provided)
+    # println("provided=", provided)
     torc_comm = MPI.COMM_WORLD
 
     _torc_tls_set_id(0)
@@ -508,27 +507,27 @@ function launch(main_function)
     nthreads = Threads.nthreads()
 
     if node_id() == 0
-        println("before barrier")
+        # println("before barrier")
         MPI.Barrier(torc_comm)
-        println("after barrier")
+        # println("after barrier")
 
         @threads for i in 0:nthreads-1
             if i < nthreads-1
                 if i == 0
                     main_function()
-                    println("terminate_nodes...")
+                    # println("terminate_nodes...")
                     _terminate_nodes()
-                    println("terminate_workers...")
+                    # println("terminate_workers...")
                     _terminate_workers()
-                    println("after terminate_workers...")
+                    # println("after terminate_workers...")
                 else
-                    sleep(0.1)
+                    # sleep(0.1)
                     worker(i)
                 end
             else
-                println("starting server")
+                # println("starting server")
                 server()
-                println("server finishes")
+                # println("server finishes")
             end
         end
    else
@@ -536,14 +535,14 @@ function launch(main_function)
 
         @threads for i in 0:nthreads-1
             if i < nthreads-1
-                sleep(0.1)
+                # sleep(0.1)
                 worker(i)
             else
                 server()
             end
         end
 
-        println(node_id(), ": node exits")
+        # println(node_id(), ": node exits")
    end
 
 

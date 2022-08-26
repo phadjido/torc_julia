@@ -4,16 +4,16 @@
 include("../torc/src/torc.jl")
 
 function work(x)
-    sleep(1)
+    sleep(10)
     y=sqrt(x)
     println("work inp=", x, " out=", y, " ...on node ", torc.node_id())
     return y
 end
 
-##3f = x -> x^2
+##f = x -> x^2
 
 function app_main()
-    ntasks = 1
+    ntasks = 4
     sequence = 1:ntasks
 
     println("app_main...")
@@ -22,8 +22,9 @@ function app_main()
 
     # f = x -> x^2
 
+    num_nodes = torc.num_nodes()
     for i in sequence
-        task = torc.submit(work, i, qid=1)
+        task = torc.submit(work, i, qid=i%num_nodes)
         push!(tasks, task)
     end
     torc.wait()
