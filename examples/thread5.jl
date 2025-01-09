@@ -74,7 +74,7 @@ function main()
     nt = Threads.nthreads()
     print("This is thread: ", threadid())
     gt0 = time_ns()*1e-9
-    @threads for i in 1:nt
+    @threads :static for i in 1:nt
         if i == 1
            thread_func(i)
         else

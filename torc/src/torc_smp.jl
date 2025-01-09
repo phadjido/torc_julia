@@ -45,6 +45,7 @@ function _torc_tls_get_curr_task()
 end
 
 function _torc_tls_set_curr_task(task)
+   global torc_tls_curr_task_array
    tid = threadid()
    # println("calling torc_tls_self_curr_task", task)
    torc_tls_curr_task_array[tid] = pointer_from_objref(task)
@@ -57,6 +58,7 @@ function _torc_tls_get_id()
 end
 
 function _torc_tls_set_id(id)
+   global torc_tls_id_array
    tid = threadid()
    torc_tls_id_array[tid] = id
 end
@@ -72,6 +74,12 @@ end
 function num_nodes()
     return 1
 end
+
+function worker_id()
+    return _torc_tls_get_id()
+end
+
+
 
 # task
 struct TaskT
@@ -358,7 +366,8 @@ end
 
 function launch(f)
     nthreads = Threads.nthreads()
-    @threads for i in 0:nthreads-1
+    @threads :static for i in 0:nthreads-1
+        _torc_tls_set_id(i)
         if i == 0
            f()
            _torc_finalize()
