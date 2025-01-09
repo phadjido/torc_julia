@@ -5,12 +5,6 @@ using Base.Threads
 using MPI
 
 
-
-function hello()
-    print("Hello World...!")
-end
-
-
 # constants
 TORC_SERVER_TAG = 100
 TORC_STEAL_RESPONSE_TAG = 101
@@ -33,9 +27,8 @@ global torc_num_workers = -1
 
 global torc_tls_curr_task_array = Array{Ptr}(undef, Threads.nthreads())
 # torc_tls_id_array = [-1 for i=1:Threads.nthreads()]
-# global torc_tls_id_array = [-1 for i=1:Threads.nthreads()]
-global torc_tls_id_array = [0, 1, 2, 3, 4, 5, 6, 7]  
-# -1 for i=1:Threads.nthreads()]
+global torc_tls_id_array = [-1 for i=1:Threads.nthreads()]
+# global torc_tls_id_array = [0, 1, 2, 3, 4, 5, 6, 7]  
 torc_comm = undef
 torc_server_thread = undef
 torc_deps_lock = SpinLock()
@@ -65,7 +58,6 @@ end
 # tls
 function _torc_tls_get_curr_task()
    tid = threadid()
-   println("calling torc_tls_get_curr_task: ", tid)
    ptr = torc_tls_curr_task_array[tid]
    task = unsafe_pointer_to_objref(ptr)
    return task
@@ -74,9 +66,7 @@ end
 function _torc_tls_set_curr_task(task)
    global torc_tls_curr_task_array
    tid = threadid()
-   println("calling torc_tls_set_curr_task: ", tid)
    torc_tls_curr_task_array[tid] = pointer_from_objref(task)
-   # println("torc_tls_curr_task_array=", torc_tls_curr_task_array)
 end
 
 function _torc_tls_get_id()
@@ -85,8 +75,8 @@ function _torc_tls_get_id()
 end
 
 function _torc_tls_set_id(id)
-   # tid = threadid()
-   # torc_tls_id_array[tid] = id
+   tid = threadid()
+   torc_tls_id_array[tid] = id
 end
 
 function self()
@@ -241,9 +231,7 @@ function submit(f, args...; qid=-1, callback=nothing, async_callback=true, count
     task["counted"] = counted
     task["iscb"] = false
 
-    print("getting parent")
     parent = _torc_tls_get_curr_task()
-    print("got parent")
     task_level = parent["level"] + 1
     if task_level >= TORC_QUEUE_LEVELS
         task_level = TORC_QUEUE_LEVELS - 1
