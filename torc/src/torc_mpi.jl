@@ -235,13 +235,13 @@ function submit(f, args...; qid=-1, callback=nothing, async_callback=true, count
 
 		println(node_id(), qid)
     # push!(torc_q, task)
-    # if node_id() == qid
+    if node_id() == qid
        # push!(torc_q[task_level], task)
        enqueue(task_level, task)
-    # else
-    #    task["type"] = "enqueue"
-    #    _send_desc_and_data(qid, task)
-    #end
+    else
+        task["type"] = "enqueue"
+        _send_desc_and_data(qid, task)
+    end
 
     println("submitted")
     taskobj = TaskT(task)
@@ -411,12 +411,12 @@ function worker(arg)
 end
 
 
-function server()
+function server_thread()
     global torc_exit_flag, torc_executed
 
-    torc_tls_set_id(-1)
+    _torc_tls_set_id(-1)
 
-    status = undefined  # get MPI status object
+    status = nothing  # get MPI status object
 
     flag = false
     while true
@@ -550,6 +550,21 @@ function init()
 end
 
 
+function _terminate_nodes()
+    task = Dict()
+    task["f"] = 0
+    task["type"] = "exit"
+
+    # disable_stealing()
+    nodes = num_nodes()
+    for i in 1:nodes-1
+        println("mpi.send from terminate_nodes()")
+        MPI.Send(task, i, TORC_SERVER_TAG, torc_comm)
+    end
+
+end
+
+
 final_task = [Dict() for i=1:torc_num_threads]
 
 function _torc_finalize(n)
@@ -562,8 +577,18 @@ function _torc_finalize(n)
 end
 
 function finalize()
+    if node_id() == 0
+        _torc_finalize(torc_num_workers-1)
+        if num_nodes() > 0
+            _terminate_nodes()
+        end
+    end
+    
+    # print stats
     println("created=", torc_created)
     println("executed=", torc_executed)
+
+    # barrier
 end
 
 function launch(f)
@@ -572,7 +597,7 @@ function launch(f)
         if i == 0
             if node_id() == 0
                 f()
-                _torc_finalize(torc_num_workers-1)
+                finalize()
             else
                 worker(0)
             end
@@ -588,8 +613,7 @@ end
 function start(f)
     init()
     launch(f)
-    finalize()
-    MPI.Finalize()
+    # finalize()
 end
 
 
