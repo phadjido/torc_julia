@@ -6,7 +6,7 @@ include("../torc/src/torc.jl")
 function work(x)
     sleep(1)
     y=sqrt(x)
-    println("work inp=", x, " out=", y, " ...on node ", torc.node_id(), ".. worker ", torc.worker_id())
+    # println("work inp=", x, " out=", y, " ...on node ", torc.node_id(), ".. worker ", torc.worker_id())
     return y
 end
 

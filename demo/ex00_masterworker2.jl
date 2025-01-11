@@ -9,7 +9,7 @@ include("../torc/src/torc.jl")
 printx(x,N) = sprintf1("%.$(N)f", x)
 
 function slave(inp)
-    sleep(1)
+    sleep(5)
     out=sqrt(inp[1])
     println("slave inp=", inp, " out=", printx(out,4), " ...on node:", torc.node_id(), " and worker:", torc.worker_id())
     # printx(out, 4)

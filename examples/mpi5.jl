@@ -3,10 +3,10 @@ using MPI
 using StaticArrays
 using Random
 
-function unsafe_pointer_from_objref(@nospecialize(x))
-    #= Warning Danger=#
-    ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), x)
-end
+#function unsafe_pointer_from_objref(@nospecialize(x))
+#    #= Warning Danger=#
+#    ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), x)
+#end
 
 # must be isbitstype so we're using SVector here
 struct Particle
@@ -35,12 +35,13 @@ MPI.Barrier(comm)
 
 
 function send_args(args...)
-    println(args)
+    # println(args)
     # z = f(args)
 
     p = Dict("args" => args, "id" => 33)
-    p["id"] = pointer_from_objref(p)
+    p["id"] = UInt64(pointer_from_objref(p))
     p["res"] = 0
+		println(rank, ":sending p=", p)
 
     MPI.send(p, 1, 0, comm)
 
@@ -59,8 +60,19 @@ if rank == 0
     recvbuf = nothing 
     recvbuf = MPI.recv(1, 0, comm)
     desc = recvbuf[1]
-    println("desc=", desc)
-    println("desc[res]=", desc["res"]) 
+    println(rank, ":desc=", desc)
+    println(rank, ":desc[res]=", desc["res"]) 
+    println(rank, ":desc[id]=", desc["id"]) 
+
+    # ptr = unsafe_load(desc["id"])
+    # println("ptr=", ptr)
+
+		ptr = Ptr{UInt64}(desc["id"])
+    println(ptr)
+    init_desc = unsafe_pointer_to_objref(ptr)
+    # init_desc = unsafe_pointer_to_objref(desc["id"])
+    println("init_desc=", init_desc)
+
     return 0    
 
 #    MPI.bcast(p, 0, comm)
@@ -71,10 +83,10 @@ else
     recvbuf = MPI.recv(0, 0, comm)
 
     # MPI.Recv!(recvbuf, 0, 0, comm)
-    println(recvbuf)
+    # println(recvbuf)
 
     desc = recvbuf[1]
-    println(desc)
+    println(rank, "desc=", desc)
 
     desc["res"] = 33
     delete!(desc, "args")
