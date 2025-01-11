@@ -392,6 +392,7 @@ function worker(arg)
                 #        break
                 #    end
                 # end
+                sleep(TORC_WORKER_YIELDTIME)
 
                 break
             else
@@ -431,6 +432,9 @@ function server_thread()
                 source_tag = status.tag
                 break
             end
+            if torc_exit_flag
+                return
+            end
             sleep(TORC_SERVER_YIELDTIME)  # 0.01 for DIAC, 0.0001 for demo
         end
 
@@ -455,6 +459,8 @@ function server_thread()
             #    enqueue(TORC_QUEUE_LEVELS, None)
             # break
             _torc_finalize(torc_num_workers)
+            println("server thread returns..")
+            return
             break
 
         elseif ttype == "enqueue"
@@ -523,7 +529,8 @@ global main_task = Dict()
 function init()
     global torc_comm, torc_last_qid
 
-    MPI.Init()
+    # MPI.Init()
+    MPI.Init_thread(MPI.THREAD_MULTIPLE)
     torc_comm = MPI.COMM_WORLD
     rank = MPI.Comm_rank(torc_comm)
     nprocs = MPI.Comm_size(torc_comm)
@@ -579,14 +586,23 @@ end
 final_task = [Dict() for i=1:torc_num_threads]
 
 function _torc_finalize(n)
-    println("Finalizing")
+    println("Finalizing..", n)
     for i in 1:n
         final_task[i]["mytask"] = "none"
         push!(torc_q[TORC_QUEUE_LEVELS], final_task[i])
     end
 end
 
+
+function print_stats()
+    println("created=", torc_created)
+    println("executed=", torc_executed)
+end
+
 function finalize()
+    global torc_exit_flag
+
+    torc_exit_flag = true
     if node_id() == 0
         _torc_finalize(torc_num_workers-1)
         if num_nodes() > 0
@@ -595,8 +611,7 @@ function finalize()
     end
     
     # print stats
-    println("created=", torc_created)
-    println("executed=", torc_executed)
+    # print_stats()
 
     # barrier
 end
@@ -608,14 +623,17 @@ function launch(f)
             if node_id() == 0
                 f()
                 finalize()
+                println(node_id(), "... master finalizes")
             else
                 worker(0)
+                println(node_id(), "... master finalizes")
             end
         elseif i >= 1 && i < torc_num_workers 
             sleep(0.1)
             worker(i)
         else
            server_thread()
+           println(node_id(), "... server finalizes")
         end
     end
 end
@@ -623,7 +641,9 @@ end
 function start(f)
     init()
     launch(f)
-    # finalize()
+    print_stats()
+    MPI.Finalize()
+
 end
 
 
