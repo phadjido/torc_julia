@@ -17,7 +17,6 @@ TORC_SERVER_YIELDTIME = 0.01
 TORC_WORKER_YIELDTIME = 0.1
 
 # module data
-# torc_q = 
 ConcurrentQueue{Any}();
 
 torc_q = [ConcurrentQueue{Any}() for i=1:TORC_QUEUE_LEVELS+1]
@@ -26,9 +25,7 @@ torc_num_threads = Threads.nthreads();
 global torc_num_workers = -1
 
 global torc_tls_curr_task_array = Array{Ptr}(undef, Threads.nthreads())
-# torc_tls_id_array = [-1 for i=1:Threads.nthreads()]
 global torc_tls_id_array = [-1 for i=1:Threads.nthreads()]
-# global torc_tls_id_array = [0, 1, 2, 3, 4, 5, 6, 7]  
 torc_comm = undef
 torc_server_thread = undef
 torc_deps_lock = SpinLock()
@@ -56,7 +53,9 @@ end
 
 
 function _send_desc_and_data(qid, task)
-    MPI.Send(task, qid, TORC_SERVER_TAG, torc_comm)
+    # println("before send: qid=", qid, " task=", task)
+    MPI.send(task, qid, TORC_SERVER_TAG, torc_comm)
+    # println("after send: qid=", qid, " task=", task)
 end
 
 function enqueue(task_level, task)
@@ -144,7 +143,7 @@ function submit(f, args...; qid=-1, callback=nothing, async_callback=true, count
     global torc_last_qid
     global torc_created
 
-    println("qid=", qid)
+    # println("qid=", qid)
     if qid == -1
         lock(torc_stats_lock)
         qid = torc_last_qid
@@ -233,7 +232,7 @@ function submit(f, args...; qid=-1, callback=nothing, async_callback=true, count
     end
 
 
-		println(node_id(), qid)
+		# println(node_id(), qid)
     # push!(torc_q, task)
     if node_id() == qid
        # push!(torc_q[task_level], task)
@@ -243,7 +242,7 @@ function submit(f, args...; qid=-1, callback=nothing, async_callback=true, count
         _send_desc_and_data(qid, task)
     end
 
-    println("submitted")
+    # println("submitted")
     taskobj = TaskT(task)
     return taskobj
 end
@@ -378,7 +377,8 @@ end
 
 function worker(arg)
     tid = threadid()
-    println("tid= $(tid) arg= $(arg)")
+    # println("tid= $(tid) arg= $(arg)")
+    _torc_tls_set_id(arg)
     task = nothing
 
     while true
@@ -414,24 +414,36 @@ end
 function server_thread()
     global torc_exit_flag, torc_executed
 
+    println("Hello from server thread!!!!")
     _torc_tls_set_id(-1)
 
-    status = nothing  # get MPI status object
+    status = nothing  # MPI.Status()  # get MPI status object
+    source_rank = nothing
+    source_tag = nothing
 
     flag = false
     while true
         while true
+            println("server probing")
             flag, status = MPI.Iprobe(MPI.ANY_SOURCE, TORC_SERVER_TAG, torc_comm)
             if flag
+                println("server breaking:")   # , flag, "-", status)
+                source_rank = status.source
+                source_tag = status.tag
                 break
             end
-            sleep(TORC_SERVER_YIELDTIME)  # 0.01 for DIAC, 0.0001 for demo
+            # sleep(TORC_SERVER_YIELDTIME)  # 0.01 for DIAC, 0.0001 for demo
+            sleep(1)
         end
 
-        source_rank = MPI.Status_source(status)
-        source_tag = MPI.Status_tag(status)
-        recvbuf = MPI.Probe_and_Recv(status, torc_comm)
+        println("server thread: after break")
+        # recvbuf = MPI.Probe_and_Recv(status, torc_comm)
+        println("server thread: receiving from:", source_rank, " with tag:", source_tag)
+        recvbuf = nothing
+        recvbuf = MPI.recv(source_rank, source_tag, torc_comm)
+        println("server thread: received task")
         task = recvbuf[1]
+				println("received task=", task)
         
         # source_rank = status.Get_source()
         # source_tag = status.Get_tag()

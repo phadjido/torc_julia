@@ -4,7 +4,7 @@
 include("../torc/src/torc.jl")
 
 function work(x)
-    sleep(10)
+    sleep(1)
     y=sqrt(x)
     println("work inp=", x, " out=", y, " ...on node ", torc.node_id(), ".. worker ", torc.worker_id())
     return y
@@ -16,7 +16,6 @@ function app_main()
     sequence = 1:ntasks
 
     println("Hello world")
-    # sleep(1)
 
     t0=torc.gettime()
     tasks = []
