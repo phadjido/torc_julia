@@ -55,7 +55,7 @@ end
 function _send_desc_and_data(qid, task)
     # println("before send: qid=", qid, " task=", task)
     MPI.send(task, qid, TORC_SERVER_TAG, torc_comm)
-    println("after send: qid=", qid, " task=", task)
+    # println("after send: qid=", qid, " task=", task)
 end
 
 function enqueue(task_level, task)
@@ -414,7 +414,7 @@ end
 function server_thread()
     global torc_exit_flag, torc_executed
 
-    println("Hello from server thread!!!!")
+    # println("Hello from server thread!!!!")
     _torc_tls_set_id(-1)
 
     status = nothing  # MPI.Status()  # get MPI status object
@@ -459,7 +459,7 @@ function server_thread()
             #    enqueue(TORC_QUEUE_LEVELS, None)
             # break
             _torc_finalize(torc_num_workers)
-            println("server thread returns..")
+            # println("server thread returns..")
             return
             break
 
@@ -576,7 +576,7 @@ function _terminate_nodes()
     # disable_stealing()
     nodes = num_nodes()
     for i in 1:nodes-1
-        println("mpi.send from terminate_nodes()")
+        # println("mpi.send from terminate_nodes()")
         MPI.send(task, i, TORC_SERVER_TAG, torc_comm)
     end
 
@@ -586,7 +586,7 @@ end
 final_task = [Dict() for i=1:torc_num_threads]
 
 function _torc_finalize(n)
-    println("Finalizing..", n)
+    # println("Finalizing..", n)
     for i in 1:n
         final_task[i]["mytask"] = "none"
         push!(torc_q[TORC_QUEUE_LEVELS], final_task[i])
@@ -595,8 +595,8 @@ end
 
 
 function print_stats()
-    println("created=", torc_created)
-    println("executed=", torc_executed)
+    println(node_id(), ":created=", torc_created)
+    println(node_id(), ":executed=", torc_executed)
 end
 
 function finalize()
@@ -623,17 +623,17 @@ function launch(f)
             if node_id() == 0
                 f()
                 finalize()
-                println(node_id(), "... master finalizes")
+                # println(node_id(), "... master finalizes")
             else
                 worker(0)
-                println(node_id(), "... master finalizes")
+                # println(node_id(), "... master finalizes")
             end
         elseif i >= 1 && i < torc_num_workers 
             sleep(0.1)
             worker(i)
         else
            server_thread()
-           println(node_id(), "... server finalizes")
+           # println(node_id(), "... server finalizes")
         end
     end
 end
