@@ -8,8 +8,11 @@
 + callback
 + async callback
 
-- qid
-- tests
++ qid
++ tests
 
 
-- initial mpi version 
++ initial mpi version 
+
+- callbacks for remote tasks
+- task stealing
