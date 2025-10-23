@@ -1,7 +1,0 @@
-name = "torc"
-uuid = "f3d4c417-b3e2-4940-9a30-4f37312d1efb"
-authors = ["Panagiotis Hadjidoukas <phadjido@gmail.com>"]
-version = "0.1.0"
-
-[deps]
-ConcurrentCollections = "5060bff5-0b44-40c5-b522-fcd3ca5cecdd"
