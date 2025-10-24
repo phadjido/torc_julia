@@ -275,7 +275,7 @@ function dequeue_steal()
     Dict()
 end
 
-function wait(; tasks::Union{Vector, Nothing} = nothing)
+function waitall()
     main_task = _torc_tls_get_curr_task()
 
     while task[:deps][] > 0
