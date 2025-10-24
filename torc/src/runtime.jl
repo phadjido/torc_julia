@@ -79,6 +79,104 @@ function Base.finalize(task::TaskT)
     empty!(task.desc) 
 end
 
+function init()
+    if ctx.rank == 0
+
+        main_task = Dict{String, Any}(
+            :deps   => Atomic{UInt64}(0),
+            :parent => UInt64(0),
+            :level  => UInt64(0),
+        )   
+
+        main_task[:mytask] = pointer_from_objref(main_task)
+        _torc_tls_set_id(ctx.rank); _torc_tls_set_curr_task(main_task)
+
+    end
+
+    if TORC_USE_SERVER
+        ThreadPinning.@spawnat Threads.nthreads() server_thread()
+
+        lock(server_thread_init) do
+            wait(server_thread_init)
+        end
+    end
+    
+    global torc_last_qid = ctx.rank * TORC_NUM_WORKERS + 1 
+    MPI.Barrier(comm)
+
+end
+
+function launch(func::Function)
+    num_workers = TORC_USE_SERVER ? Threads.nthreads() - 1 : Threads.nthreads()
+    roles = Vector{Function}(undef, num_workers)
+    roles[1] = () -> (node_id() == 0 ? (func(); finalize()) : worker(0))
+    for i in 2:num_workers
+        roles[i] = () -> (worker(i))
+    end
+
+    MPI.Barrier(comm)
+    @threads :static for i in 1:num_workers
+        roles[i]()
+    end
+end
+
+function worker(torc_id)
+    _torc_tls_set_id(torc_id)
+    
+    while true 
+        task = dequeue()
+        
+        if isnothing(task)
+            break
+        end
+
+        if isempty(task)
+            if ctx.num_procs > 1 && TORC_STEALING_ENABLED
+                task = steal()
+                if task[:type] == "nowork"
+                    sleep(TORC_WORKER_YIELDTIME)
+                    continue
+            else
+                sleep(TORC_WORKER_YIELDTIME)
+                continue     
+            end
+        end
+
+        work(task)
+    
+    end
+end
+
+function work(task)
+    _torc_tls_get_curr_task(task)
+
+    func = task[:f]; args = task[:args]; kwargs = tasks[:kwargs] 
+    y = func(args...;  kwargs...) # unpacking of args into individual args
+    
+    # phadjido performs a deepcopy here. I consider this unnecessary because the global task queue always holds a reference to the task's dict,
+    # including its :out field. the object will continue to exist even after this function's scope ends. The GC will not destroy it
+    # due to the existing reference, regardless of whether the result (y) is a primitive type (copied automatically) 
+    # or a composite object (see object_ex.jl toy example)
+    task[:out] = y 
+
+    if ctx.rank == task[:homenode]
+        
+        parent = unsafe_pointer_to_objref(Ptr{UInt64}(task[:parent])) 
+        atomic_sub!(parent[:deps], UInt64(1)) 
+
+        # TODO: callback functionality
+    else
+        task[:type] = "answer"; dest = task[:homenode]
+        for field in (:args, :kwargs, :homenode, :level)
+            delete!(task, field)
+        end
+        MPI.send(task, dest = dest, tag = TORC_SERVER_TAG)
+    end
+
+    task[:counted] ? atomic_add!(torc_executed, UInt64(1)) : nothing
+
+end
+
 function server_thread()
     _torc_tls_set_id(Threads.nthreads())
     global torc_exit_flag = false
@@ -94,11 +192,9 @@ function server_thread()
             torc_exit_flag ? return : sleep(TORC_SERVER_YIELDTIME)
         end
 
-        
         src_rank = MPI.Get_source(status); src_tag = MPI.Get_tag(status)
         task, _ = MPI.recv(src_rank, src_tag, ctx.comm; status = status)
 
-        
         @match task[:type] begin 
             "exit" => begin
                 global torc_exit_flag = true
@@ -148,100 +244,6 @@ function server_thread()
     end
 end
 
-
-
-function init()
-    if ctx.rank == 0
-
-        main_task = Dict{String, Any}(
-            :deps   => Atomic{UInt64}(0),
-            :parent => UInt64(0),
-            :level  => UInt64(0),
-        )   
-
-        main_task[:mytask] = pointer_from_objref(main_task)
-        _torc_tls_set_id(ctx.rank); _torc_tls_set_curr_task(main_task)
-
-    end
-
-    if TORC_USE_SERVER
-        ThreadPinning.@spawnat Threads.nthreads() server_thread()
-
-        lock(server_thread_init) do
-            wait(server_thread_init)
-        end
-    end
-    
-    global torc_last_qid = ctx.rank * TORC_NUM_WORKERS + 1 
-    MPI.Barrier(comm)
-
-end
-
-function worker(torc_id)
-    _torc_tls_set_id(torc_id)
-    
-    while true 
-        task = dequeue()
-        
-        if isnothing(task)
-            sleep(TORC_WORKER_YIELDTIME)
-            # TODO: task stealing
-            continue
-        end
-
-        if get(task, :mytask, "") == "none"
-            break
-        end
-
-        work(task)
-    
-    end
-end
-
-function work(task)
-    _torc_tls_get_curr_task(task)
-
-    func = task[:f]; args = task[:args]; kwargs = tasks[:kwargs] 
-    y = func(args...;  kwargs...) # unpacking of args into individual args
-    
-    # phadjido performs a deepcopy here. I consider this unnecessary because the global task queue always holds a reference to the task's dict,
-    # including its :out field. the object will continue to exist even after this function's scope ends. The GC will not destroy it
-    # due to the existing reference, regardless of whether the result (y) is a primitive type (copied automatically) 
-    # or a composite object (see object_ex.jl toy example)
-    task[:out] = y 
-
-    if ctx.rank == task[:homenode]
-        
-        parent = unsafe_pointer_to_objref(Ptr{UInt64}(task[:parent])) 
-        atomic_sub!(parent[:deps], UInt64(1)) 
-
-        # TODO: callback functionality
-    else
-        task[:type] = "answer"; dest = task[:homenode]
-        for field in (:args, :kwargs, :homenode, :level)
-            delete!(task, field)
-        end
-        MPI.send(task, dest = dest, tag = TORC_SERVER_TAG)
-    end
-
-    task[:counted] ? atomic_add!(torc_executed, UInt64(1)) : nothing
-
-end
-
-function launch(func::Function)
-    num_workers = TORC_USE_SERVER ? Threads.nthreads() - 1 : Threads.nthreads()
-    roles = Vector{Function}(undef, num_workers)
-    roles[1] = () -> (node_id() == 0 ? (func(); finalize()) : worker(0))
-    for i in 2:num_workers
-        roles[i] = () -> (worker(i))
-    end
-
-    MPI.Barrier(comm)
-    @threads :static for i in 1:num_workers
-        roles[i]()
-    end
-end
-
 function enqueue(level::Int, task::Dict{Symbol, Any})
     push!(torc_queue[level], task)
 end
@@ -271,6 +273,34 @@ function dequeue_steal()
     end
 
     Dict()
+end
+
+function wait(; tasks::Union{Vector, Nothing} = nothing)
+    main_task = _torc_tls_get_curr_task()
+
+    while task[:deps][] > 0
+
+        task = dequeue()
+        isnothing(task) ? continue : nothing
+
+        if isempty(task)
+            if ctx.num_procs > 1 && TORC_STEALING_ENABLED
+                if task[:type] == "nowork"
+                    sleep(TORC_WORKER_YIELDTIME)
+                    continue
+                end
+            else
+                continue
+
+            end
+        end
+        
+        work(task)
+        
+    end
+    
+    _torc_tls_set_curr_task(main_task)
+    nothing
 end
 
 
