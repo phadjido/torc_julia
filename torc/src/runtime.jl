@@ -5,11 +5,37 @@ using .config
 
 using MPI
 using ThreadPinning
+using ConcurrentCollections
 
-const torc_tls_id = fill(Int(-1), Threads.nthreads()) # maps the  os-level thread IDs to the torc-assigned IDs
+using Match
+
+struct MPIContext
+    comm::MPI.Comm
+    rank::Int
+    num_procs::Int
+end
+
+function MPIContext()
+    MPI.Init_thread(MPI.THREAD_MULTIPLE)
+    comm = MPI.COMM_WORLD
+    rank = MPI.Comm_rank(comm)
+    num_procs = MPI.Comm_size(comm)
+    return MPIContext(comm, rank, num_procs)
+end
+
+const ctx = MPIContext()
+
+TORC_STEALING_ENABLED = get(ENV, "TORCJL_STEALING", "False") == "True"
+const TORC_SERVER_YIELDTIME = (arg = tryparse(Float64, get(ENV, "TORCJL_SERVER_YIELDTIME", "0.01"))) === nothing ? 0.01 : arg
+const TORC_WORKER_YIELDTIME = (arg = tryparse(Float64, get(ENV, "TORCJL_WORKER_YIELDTIME", "0.01"))) === nothing ? 0.01 : arg
+const TORC_NUM_WORKERS, const TORC_USE_SERVER = ctx.num_procs == 1 ? (Threads.nthreads(), false) : (Threads.nthreads() - 1, true)
+
+const torc_tls_id = fill(Int(-1), Threads.nthreads()) # maps the os-level thread IDs to the torc-assigned IDs
 const torc_tls_curr_task = [Ref{Dict{String, Any}}() for _ in 1:Threads.nthreads()]
 
-const torc_executed = Atomic{Int}(0)
+torc_queue = [ConcurrentQueue{Dict{Symbol, Any}}() for _ in 1:(TORC_QUEUE_LEVELS + 1)]
+
+const torc_executed = Atomic{UInt64}(0)
 const server_thread_init = Threads.Condition()
 
 @inline function _torc_tls_get_id()
@@ -28,7 +54,6 @@ end
     torc_tls_curr_task[Threads.threadid()][] = task
 end
 
-
 mutable struct TaskT
     desc::Dict{Symbol,Any}   
 end
@@ -36,7 +61,9 @@ end
 TaskT(desc::Dict{Symbol,Any}) = new(desc)   
 
 input(task::TaskT) = task.desc[:args]
+
 kw_input(task::TaskT) = task.desc[:kwargs]
+
 result(task::TaskT) = task.desc[:out]
 
 function Base.finalize(task::TaskT)
@@ -54,33 +81,86 @@ end
 
 function server_thread()
     _torc_tls_set_id(Threads.nthreads())
+    global torc_exit_flag = false
     lock(server_thread_init) do
         notify(server_thread_init)
+    end
+
+    while true
+
+        while true
+            flag, status = MPI.Iprobe(MPI.ANY_SOURCE, TORC_SERVER_TAG, ctx.comm; status = status)[0]
+            flag ? break : nothing
+            torc_exit_flag ? return : sleep(TORC_SERVER_YIELDTIME)
+        end
+
+        
+        src_rank = MPI.Get_source(status); src_tag = MPI.Get_tag(status)
+        task, _ = MPI.recv(src_rank, src_tag, ctx.comm; status = status)
+
+        
+        @match task[:type] begin 
+            "exit" => begin
+                global torc_exit_flag = true
+                # _torc_finalize(torc_num_workers)
+                return
+            end
+
+            "enqueue" => begin
+                task[:source_rank] = src_rank; task[:source_tag] = src_tag
+                enqueue(task[:level], task)
+            end
+
+            "answer" => begin
+                # phadjido performs deepcopy here (task[:mytask]) as well. I think it's unnecessary for the same reason as above
+                real_task = unsafe_pointer_to_objref(Ptr{UInt64}(task[:mytask]))
+                real_task[:out] = task[:out]
+                parent = unsafe_pointer_to_objref(Ptr{UInt64}(task[:parent]))
+                atomic_sub!(parent[:deps], UInt64(1))             
+                
+                # TODO: callback functionality
+
+            end
+
+            "steal" => begin
+                @match dequeue_steal() begin
+                    nothing => begin
+                        push!(torc_queue[TORC_QUEUE_LEVELS + 1], nothing)
+                        Dict(:type => "nowork")
+                    end
+
+                    task::Dict if isempty(task) => begin
+                        task[:type] = "nowork"
+                        task
+                    end
+
+                    task::Dict => begin
+                        task[:type] = "stolen"
+                        task
+                    end
+                end |> t -> MPI.send(t, src_rank, src_tag, ctx.comm)
+            end
+
+            _ => begin
+                println("Unknown task type: ", task[:type]) # TODO: add logger
+            end
+        end
     end
 end
 
 
 
 function init()
-    MPI.Init_thread(MPI.THREAD_MULTIPLE); global TORC_COMM = MPI.COMM_WORLD
-    global RANK = MPI.Comm_rank(TORC_COMM); global NUM_PROCS = MPI.Comm_size(TORC_COMM) 
-
-    global TORC_STEALING_ENABLED = get(ENV, "TORCJL_STEALING", "False") == "True"
-    global TORC_SERVER_YIELDTIME = (arg = tryparse(Float64, get(ENV, "TORCJL_SERVER_YIELDTIME", "0.01"))) === nothing ? 0.01 : arg
-    global TORC_WORKER_YIELDTIME = (arg = tryparse(Float64, get(ENV, "TORCJL_WORKER_YIELDTIME", "0.01"))) === nothing ? 0.01 : arg
-    global TORC_NUM_WORKERS, TORC_USE_SERVER
-    TORC_NUM_WORKERS, TORC_USE_SERVER = NUM_PROCS == 1 ? (Threads.nthreads(), false) : (Threads.nthreads() - 1, true)
-
-    if RANK == 0
+    if ctx.rank == 0
 
         main_task = Dict{String, Any}(
-            "deps"     => UInt64(0),
-            "parent"   => UInt64(0),
-            "level"    => UInt64(0),
-        )
+            :deps   => Atomic{UInt64}(0),
+            :parent => UInt64(0),
+            :level  => UInt64(0),
+        )   
 
-        main_task["mytask"] = pointer_from_objref(main_task)
-        _torc_tls_set_id(RANK); _torc_tls_set_curr_task(main_task)
+        main_task[:mytask] = pointer_from_objref(main_task)
+        _torc_tls_set_id(ctx.rank); _torc_tls_set_curr_task(main_task)
 
     end
 
@@ -92,7 +172,7 @@ function init()
         end
     end
     
-    global torc_last_qid = RANK * TORC_NUM_WORKERS + 1 
+    global torc_last_qid = ctx.rank * TORC_NUM_WORKERS + 1 
     MPI.Barrier(comm)
 
 end
@@ -103,13 +183,13 @@ function worker(torc_id)
     while true 
         task = dequeue()
         
-        if task === nothing
+        if isnothing(task)
             sleep(TORC_WORKER_YIELDTIME)
             # TODO: task stealing
             continue
         end
 
-        if task["mytask"] == "none"
+        if get(task, :mytask, "") == "none"
             break
         end
 
@@ -121,14 +201,30 @@ end
 function work(task)
     _torc_tls_get_curr_task(task)
 
-    func = task["f"]; args = task["args"]; kwargs = tasks["kwargs"] 
+    func = task[:f]; args = task[:args]; kwargs = tasks[:kwargs] 
     y = func(args...;  kwargs...) # unpacking of args into individual args
-
-    if RANK == task["homenode"]
     
+    # phadjido performs a deepcopy here. I consider this unnecessary because the global task queue always holds a reference to the task's dict,
+    # including its :out field. the object will continue to exist even after this function's scope ends. The GC will not destroy it
+    # due to the existing reference, regardless of whether the result (y) is a primitive type (copied automatically) 
+    # or a composite object (see object_ex.jl toy example)
+    task[:out] = y 
+
+    if ctx.rank == task[:homenode]
+        
+        parent = unsafe_pointer_to_objref(Ptr{UInt64}(task[:parent])) 
+        atomic_sub!(parent[:deps], UInt64(1)) 
+
+        # TODO: callback functionality
+    else
+        task[:type] = "answer"; dest = task[:homenode]
+        for field in (:args, :kwargs, :homenode, :level)
+            delete!(task, field)
+        end
+        MPI.send(task, dest = dest, tag = TORC_SERVER_TAG)
     end
 
-
+    task[:counted] ? atomic_add!(torc_executed, UInt64(1)) : nothing
 
 end
 
@@ -141,12 +237,43 @@ function launch(func::Function)
     end
 
     MPI.Barrier(comm)
-    @threads :static for i in 1:(num_workers)
+    @threads :static for i in 1:num_workers
         roles[i]()
     end
 end
 
+function enqueue(level::Int, task::Dict{Symbol, Any})
+    push!(torc_queue[level], task)
+end
 
-export init, launch, RANK, NUM_PROCS, TORC_NUM_WORKERS, TORC_COMM, _torc_tls_get_id
+function dequeue()
+    for level in 1:TORC_QUEUE_LEVELS
+        task = maybepopfirst!(torc_queue[level]) # -> returns (Some(T), nothing)
+        if !isnothing(task)
+            return something(task) 
+        end
+    end
+    
+    task = maybepopfirst!(torc_queue[TORC_QUEUE_LEVELS + 1])    
+    if !isnothing(task) 
+        return something(task)
+    end
+    # phadjido had sleep() in both functions, which caused x2 idle time - we keep sleep() only in the worker()
+    Dict()
+end
+
+function dequeue_steal()
+    for level in TORC_QUEUE_LEVELS:-1:1
+        task = maybepopfirst!(torc_queue[level])
+        if !isnothing(task) 
+            return something(task)
+        end
+    end
+
+    Dict()
+end
+
+
+export init, launch, ctx, TORC_NUM_WORKERS, _torc_tls_get_id
 
 end
