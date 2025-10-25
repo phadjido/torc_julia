@@ -386,7 +386,7 @@ function waitall(return_completed::Bool)
     end
 
     _torc_tls_set_curr_task(main_task)
-    return_completed ? [Task(d) for d in main_task[:completed]] : nothing
+    return_completed ? [unsafe_pointer_to_objref(Ptr{UInt64}(task[:myfuture])) for task in main_task[:completed]] : nothing
 end
 
 function waitspec(tasks::Vector{Dict{Symbol, Any}}, return_completed::Bool)
@@ -411,7 +411,7 @@ function waitspec(tasks::Vector{Dict{Symbol, Any}}, return_completed::Bool)
     end
 
     _torc_tls_set_curr_task(main_task)
-    return_completed ? [unsafe_pointer_to_objref(Ptr{UInt64}(task[:myfuture])) for task in tasks if task.desc[:mytask] in curr_completed_tasks] : nothing
+    return_completed ? [task for task in tasks if task.desc[:mytask] in curr_completed_tasks] : nothing
 end
 
 export init, launch, ctx, TORC_NUM_WORKERS, _torc_tls_get_id
