@@ -136,7 +136,7 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback = tr
         qid = torc_last_qid[] == ctx.num_procs * TORC_NUM_WORKERS ?
             atomic_xchg!(torc_last_qid, Int64(0)) :
             atomic_add!(torc_last_qid, Int64(1))
-        qid = trunc(UInt64, qid / num_local_workers())
+        qid = trunc(UInt64, qid / TORC_NUM_WORKERS)
     end
 
     task = create_task(func, callback, async_callback, counted, args...; kwargs...)
