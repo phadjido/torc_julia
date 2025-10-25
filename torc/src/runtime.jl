@@ -11,8 +11,8 @@ using Match
 
 struct MPIContext
     comm::MPI.Comm
-    rank::Int
-    num_procs::Int
+    rank::UInt64
+    num_procs::UInt64
 end
 
 function MPIContext()
