@@ -54,19 +54,17 @@ end
     torc_tls_curr_task[Threads.threadid()][] = task
 end
 
-mutable struct TaskT
+mutable struct Task
     desc::Dict{Symbol,Any}   
 end
 
-TaskT(desc::Dict{Symbol,Any}) = new(desc)   
+input(task::Task) = task.desc[:args]
 
-input(task::TaskT) = task.desc[:args]
+kw_input(task::Task) = task.desc[:kwargs]
 
-kw_input(task::TaskT) = task.desc[:kwargs]
+result(task::Task) = task.desc[:out]
 
-result(task::TaskT) = task.desc[:out]
-
-function Base.finalize(task::TaskT)
+function Base.finalize(task::Task)
     if haskey(task.desc, :parent)
         delete!(task.desc, :parent)
     end
@@ -82,10 +80,11 @@ end
 function init()
     if ctx.rank == 0
 
-        main_task = Dict{String, Any}(
+        main_task = Dict{Symbol, Any}(
             :deps   => Atomic{UInt64}(0),
             :parent => UInt64(0),
             :level  => UInt64(0),
+            :completed => ConcurrentVector{Dict{Symbol, Any}}()
         )   
 
         main_task[:mytask] = pointer_from_objref(main_task)
@@ -163,6 +162,7 @@ function work(task)
         
         parent = unsafe_pointer_to_objref(Ptr{UInt64}(task[:parent])) 
         atomic_sub!(parent[:deps], UInt64(1)) 
+        push![parent[:completed], task]
 
         # TODO: callback functionality
     else
@@ -275,34 +275,67 @@ function dequeue_steal()
     Dict()
 end
 
-function waitall()
-    main_task = _torc_tls_get_curr_task()
-
-    while task[:deps][] > 0
-
+function request_task()
+    while true
         task = dequeue()
-        isnothing(task) ? continue : nothing
+        isnothing(task) ? break : nothing
 
         if isempty(task)
             if ctx.num_procs > 1 && TORC_STEALING_ENABLED
                 if task[:type] == "nowork"
                     sleep(TORC_WORKER_YIELDTIME)
-                    continue
+                    break
                 end
             else
-                continue
-
+                sleep(TORC_WORKER_YIELDTIME)
+                break
             end
         end
         
         work(task)
-        
     end
-    
-    _torc_tls_set_curr_task(main_task)
-    nothing
 end
 
+function wait(tasks = nothing; return_completed = false)
+    !isnothing(tasks) || return waitspec(tasks, return_completed)
+    waitall(return_completed)
+end
+
+function waitall(return_completed::Bool)
+    main_task = _torc_tls_get_curr_task()
+
+    while main_task[:deps][] > 0
+        request_task()
+    end
+
+    _torc_tls_set_curr_task(main_task)
+    return_completed ? [Task(d) for d in main_task[:completed]] : nothing
+end
+
+function waitspec(tasks::Vector{Dict{Symbol, Any}}, return_completed::Bool)
+    main_task = _torc_tls_get_curr_task()
+    rec_tasks = Dict{Ptr{Nothing}, Bool}()
+    pending_tasks = Task[]
+
+    for task in tasks
+        t = task[:desc][:mytask]
+        if !haskey(rec_tasks, t)
+            rec_tasks[t] = true; push!(pending_tasks, t)
+        else
+            println("Duplicate task detected: $t — will be ignored")
+        end
+    end
+
+    curr_completed_tasks = [task[:mytask] for task in main_task[:completed]]
+
+    while !all(t -> t in curr_completed_tasks, pending_tasks)
+        request_task()
+        curr_completed_tasks = [task[:mytask] for task in main_task[:completed]]
+    end
+
+    _torc_tls_set_curr_task(main_task)
+    return_completed ? [task for task in tasks if task[:desc][:mytask] in curr_completed_tasks] : nothing
+end
 
 export init, launch, ctx, TORC_NUM_WORKERS, _torc_tls_get_id
 

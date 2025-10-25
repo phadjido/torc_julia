@@ -1,4 +1,4 @@
-module torcjl
+module torc
 
 include("runtime.jl")
 using .runtime
