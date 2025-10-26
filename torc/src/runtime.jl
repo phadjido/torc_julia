@@ -37,7 +37,6 @@ torc_queue = [ConcurrentQueue{Dict{Symbol, Any}}() for _ in 1:(TORC_QUEUE_LEVELS
 
 const torc_executed = Atomic{UInt64}(0)
 const torc_created = Atomic{UInt64}(0)
-const torc_last_qid = Atomic{UInt64}(0)
 const server_thread_init = Threads.Condition()
 
 @inline function _torc_tls_get_id()
@@ -60,11 +59,11 @@ mutable struct Task
     desc::Dict{Symbol,Any}   
 end
 
-input(task::Task) = task.desc[:args]
+@inline input(task::Task) = task.desc[:args]
 
-kw_input(task::Task) = task.desc[:kwargs]
+@inline kw_input(task::Task) = task.desc[:kwargs]
 
-result(task::Task) = task.desc[:out]
+@inline result(task::Task) = task.desc[:out]
 
 function Base.finalize(task::Task)
     if haskey(task.desc, :parent)
@@ -102,7 +101,7 @@ function init()
         end
     end
     
-    global torc_last_qid = ctx.rank * TORC_NUM_WORKERS + 1 
+    global torc_last_qid = Atomic{UInt64}(ctx.rank * TORC_NUM_WORKERS)
     MPI.Barrier(comm)
 
 end
@@ -110,7 +109,7 @@ end
 function launch(func::Function)
     num_workers = TORC_USE_SERVER ? Threads.nthreads() - 1 : Threads.nthreads()
     roles = Vector{Function}(undef, num_workers)
-    roles[1] = () -> (node_id() == 0 ? (func(); finalize()) : worker(0))
+    roles[1] = () -> (ctx.rank == 0 ? (func(); finalize()) : worker(0))
     for i in 2:num_workers
         roles[i] = () -> (worker(i))
     end
@@ -154,10 +153,12 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback = tr
     end
 
     task_f = Task(task); task[:myfuture] = pointer_from_objref(task_f)
-    rank == qid ? enqueue(task[:level], task) : (task[:type] = "enqueue";  MPI.send(task, qid, TORC_SERVER_TAG, ctx.comm))
+    rank == qid ? enqueue(task[:level], task) : begin
+        task[:type] = "enqueue"
+        MPI.send(task, qid, TORC_SERVER_TAG, ctx.comm)
+    end
 
     task_f
-
 end
 
 function create_cb_task(f, counted, level)
@@ -242,12 +243,15 @@ function work(task)
         atomic_sub!(parent[:deps], UInt64(1)) 
         push![parent[:completed], task]
 
-        # TODO: callback functionality
+        !isnothing(task[:callback]) ? exec_task_callback(task) : nothing
     else
         task[:type] = "answer"; dest = task[:homenode]
-        for field in (:args, :kwargs, :homenode, :level)
-            delete!(task, field)
-        end
+        # keep only the essential fields for the server thread on the home node
+        # type → label identifying the message
+        # mytask → pointer to the original task dictionary
+        # out → → the result of the completed task
+        filter!((k, v) -> k in (:type, :mytask, :out), task) 
+        
         MPI.send(task, dest = dest, tag = TORC_SERVER_TAG)
     end
 
@@ -287,11 +291,12 @@ function server_thread()
 
             "answer" => begin
                 # phadjido performs deepcopy here (task[:mytask]) as well. I think it's unnecessary for the same reason as above
-                real_task = unsafe_pointer_to_objref(Ptr{UInt64}(task[:mytask]))
-                real_task[:out] = task[:out]
-                parent = unsafe_pointer_to_objref(Ptr{UInt64}(task[:parent]))
-                atomic_sub!(parent[:deps], UInt64(1))             
-                # TODO: callback functionality
+                native_task = unsafe_pointer_to_objref(Ptr{UInt64}(task[:mytask]))
+                native_task[:out] = task[:out]
+                parent = unsafe_pointer_to_objref(Ptr{UInt64}(native_task[:parent]))
+                atomic_sub!(parent[:deps], UInt64(1))      
+                
+                !isnothing(task[:callback]) ? exec_task_callback(task) : nothing
 
             end
 
@@ -299,7 +304,7 @@ function server_thread()
                 @match dequeue_steal() begin
                     nothing => begin
                         push!(torc_queue[TORC_QUEUE_LEVELS + 1], nothing)
-                        Dict(:type => "nowork")
+                        Dict(:type => "nowork") 
                     end
 
                     task::Dict if isempty(task) => begin
@@ -321,7 +326,18 @@ function server_thread()
     end
 end
 
-function enqueue(level::Int, task::Dict{Symbol, Any})
+function exec_task_callback(task)
+    cb_task = task[:cbtask]
+    cb_task[:args] = unsafe_pointer_to_objref(Ptr{UInt64}(task[:myfuture]))
+
+    task[:async_callback] ? enqueue(cb_task[:level], cb_task) : begin
+        cb_task[:f](cb_task[:args])
+        task[:counted] ? atomic_add!(torc_executed, UInt64(1)) : nothing
+    end
+end
+
+# maybe not inline
+@inline function enqueue(level::Int, task::Dict{Symbol, Any})
     push!(torc_queue[level], task)
 end
 
