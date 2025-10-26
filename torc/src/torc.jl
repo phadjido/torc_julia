@@ -15,11 +15,8 @@ disable_stealing() = (runtime.TORC_STEALING_ENABLED = false)
 
 function start(func)
     init(); 
-    launch(func)                
-    
-    nothing
-
+    launch(func)     
+    finalize()           
 end
-
 
 end

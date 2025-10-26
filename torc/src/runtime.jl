@@ -114,12 +114,15 @@ end
 function launch(func::Function)
     num_workers = TORC_USE_SERVER ? Threads.nthreads() - 1 : Threads.nthreads()
     roles = Vector{Function}(undef, num_workers)
-    roles[1] = () -> (ctx.rank == 0 ? (func(); finalize()) : worker(0))
+    roles[1] = () -> (ctx.rank == 0 ? (func(); _finalize()) : worker(0))
     for i in 2:num_workers
         roles[i] = () -> (worker(i))
     end
 
     MPI.Barrier(comm)
+    # VERY IMPORTANT: there is an implicit barrier at the end of the @threads block.
+    # That’s why, unlike the Python version, we also call finalize() here on the main thread of the master node.
+    # If we called it as a separate call after launch(), the main thread would never reach it because of the implicit barrier.
     @threads :static for i in 1:num_workers
         roles[i]()
     end
@@ -261,7 +264,7 @@ function server_thread()
         @match task[:type] begin 
             "exit" => begin
                 global torc_exit_flag = true
-                # add TORC_NUM_WORKERS termination signals to the last level so that all worker threads are notified to exit.
+                # add TORC_NUM_WORKERS termination signals to the last level so that all worker threads are notified to exit
                 foreach(_ -> enqueue(TORC_QUEUE_LEVELS + 1, nothing), 1:TORC_NUM_WORKERS)
                 return
             end
@@ -346,7 +349,7 @@ end
 function dequeue_steal()
     # try to get a task from outermost to innermost level
     # (idea is to steal from remote nodes the finer-grained tasks) 
-    # NOTE: may be changed later to a more stealing stealing strategy
+    # NOTE: may be changed later to a more complex stealing strategy
     for level in TORC_QUEUE_LEVELS:-1:1
         task = maybepopfirst!(torc_queue[level])
         if !isnothing(task) 
@@ -441,6 +444,30 @@ function waitspec(tasks::Vector{Dict{Symbol, Any}}, return_completed::Bool)
     return_completed ? [task for task in tasks if task.desc[:mytask] in curr_completed_tasks] : nothing
 end
 
+function _terminate_nodes()
+    foreach(node -> MPI.send(Dict(:type => "exit"), node, TORC_SERVER_TAG, ctx.comm), 1:(ctx.num_procs - 1))
+end
 
+function finalize()
+    _torc_stats()
+    MPI.Barrier(ctx.comm)
+    MPI.Finalize()
+end
 
+function _finalize()
+    # in the corresponding python func Phadjido placed the termination signals 
+    # in the first (0) level of the queue 
+    # it works because after the main task completes, there are no more tasks, so worker threads 
+    # eventually reach level 0 and find the termination signals. 
+    # however, it is more logical to place them in the last level of the queue, 
+    # since that level is intended for this.
+    foreach(_ -> enqueue(TORC_QUEUE_LEVELS + 1, nothing), 1:TORC_NUM_WORKERS)
+    ctx.num_nodes > 1 ? _terminate_nodes() : nothing
+end
+
+function _torc_stats()
+    println("TORCJULIA: node[$(ctx.rank)]: created=$(atomic_xchg!(torc_created, UInt64(0))), executed=$(atomic_xchg!(torc_executed, UInt64(0)))")
+    flush(stdout)
+end
+    
 end
