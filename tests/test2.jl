@@ -1,0 +1,32 @@
+include("../torc/src/torc.jl")
+import .torc as torcjulia
+
+function fib(n::Int)
+    if n == 0
+        result = 0
+    elseif n == 1
+        result = 1
+    else
+        n_1 = n - 1
+        n_2 = n - 2
+        if n < 30
+            result1 = fib(n_1)
+            result2 = fib(n_2)
+            result = result1 + result2
+        else
+            task1 = torcjulia.submit(fib, n_1)
+            task2 = torcjulia.submit(fib, n_2)
+            torcjulia.torc_wait(; return_completed = false)  
+            result = torcjulia.result(task1) + torcjulia.result(task2)
+        end
+    end
+    return result
+end
+
+function main()
+    n = 35
+    result = fib(n)
+    println("fib($n) = $result")
+end
+
+torcjulia.start(main)
