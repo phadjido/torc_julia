@@ -235,10 +235,11 @@ function work(task)
     func = task[:f]; args = task[:args]; kwargs = task[:kwargs] 
     y = func(args...;  kwargs...) # unpacking of args into individual args
     
-    # phadjido performs a deepcopy here. I consider this unnecessary because the global task queue always holds a reference to the task's dict,
-    # including its :out field. the object will continue to exist even after this function's scope ends. The GC will not destroy it
-    # due to the existing reference, regardless of whether the result (y) is a primitive type (copied automatically) 
-    # or a composite object (see object_ex.jl toy example)
+    # phadjido performs a deepcopy here. I consider this unnecessary because the torcTask object returned by submit()
+    # always holds a reference to the task's dict, including its :out field. 
+    # Therefore, the object persists beyond this function's scope, so the GC will not destroy it, 
+    # whether the result (y) is a primitive (copied automatically) or a composite object 
+    # (see object_ex.jl toy example).
     task[:out] = y 
     task[:counted] ? Threads.atomic_add!(torc_executed, UInt64(1)) : nothing
 
