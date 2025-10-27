@@ -1,13 +1,27 @@
-include(joinpath(@__DIR__, "./src/torc.jl"))
+include("./src/torc.jl")
+import .torc as torcjulia
 
-function work()
-    println("Node $(torcjl.node_id()) running work with $(torcjl.num_local_workers()) threads && $(torcjl.num_workers())")
+function work(x)
+    sleep(0.05) 
+    y = x^2
+    println("work inp=$(x), out=$(y) ... on node $(torc.node_id()) worker $(torc.worker_id()) thread $(Threads.threadid())")
+    return y
 end
-
 
 function main()
-    torc.start(work)
+    ntasks = 128
+    sequence = 1:ntasks
+
+    for i in sequence
+        torcjulia.submit(work, i)
+    end
+
+    tasks = torcjulia.torc_wait(; return_completed = true)
+
+    for t in tasks
+        println("Res: $(torcjulia.input(t))^2 = $(torcjulia.result(t))")
+    end
+
 end
 
-
-main()
+torcjulia.start(main)

@@ -1,8 +1,6 @@
 module runtime
 
-export init, launch, ctx, TORC_NUM_WORKERS, _torc_tls_get_id
-
-include("config.jl")
+include("config.jl")    
 using .config
 
 using MPI
@@ -33,13 +31,15 @@ const TORC_WORKER_YIELDTIME = (arg = tryparse(Float64, get(ENV, "TORC_WORKER_YIE
 const TORC_NUM_WORKERS, TORC_USE_SERVER = ctx.num_procs == 1 ? (Threads.nthreads(), false) : (Threads.nthreads() - 1, true)
 
 const torc_tls_id = fill(Int(-1), Threads.nthreads()) # maps the os-level thread IDs to the torc-assigned IDs
-const torc_tls_curr_task = [Ref{Dict{String, Any}}() for _ in 1:Threads.nthreads()]
+const torc_tls_curr_task = [Ref{Dict{Symbol, Any}}() for _ in 1:Threads.nthreads()]
 
 const torc_queue = [ConcurrentQueue{Union{Dict{Symbol, Any}, Nothing}}() for _ in 1:(TORC_QUEUE_LEVELS + 1)]
 
-const torc_executed = Atomic{UInt64}(0)
-const torc_created = Atomic{UInt64}(0)
-const server_thread_init = Threads.Condition()
+const torc_executed = Threads.Atomic{UInt64}(0)
+const torc_created = Threads.Atomic{UInt64}(0)
+const server_thread_completion = Threads.Atomic{Bool}(false)
+const server_thread_lock = Threads.Condition()
+const completed_tasks_lock = Threads.SpinLock()
 
 @inline function _torc_tls_get_id()
     torc_tls_id[Threads.threadid()]
@@ -53,21 +53,21 @@ end
     torc_tls_curr_task[Threads.threadid()][]
 end
 
-@inline function _torc_tls_set_curr_task(task::Dict)
+@inline function _torc_tls_set_curr_task(task::Dict{Symbol, Any})
     torc_tls_curr_task[Threads.threadid()][] = task
 end
 
-mutable struct Task
+mutable struct torcTask
     desc::Dict{Symbol,Any}   
 end
 
-@inline input(task::Task) = task.desc[:args]
+@inline input(task::torcTask) = task.desc[:args]
 
-@inline kw_input(task::Task) = task.desc[:kwargs]
+@inline kw_input(task::torcTask) = task.desc[:kwargs]
 
-@inline result(task::Task) = task.desc[:out]
+@inline result(task::torcTask) = task.desc[:out]
 
-function Base.finalize(task::Task)
+function Base.finalize(task::torcTask)
     if haskey(task.desc, :parent)
         delete!(task.desc, :parent)
     end
@@ -87,45 +87,45 @@ function init()
     if ctx.rank == 0
 
         main_task = Dict{Symbol, Any}(
-            :deps   => Atomic{UInt64}(0),
+            :deps   => Threads.Atomic{UInt64}(0),
             :parent => UInt64(0),
             :level  => UInt64(0),
-            :completed => ConcurrentVector{Dict{Symbol, Any}}()
+            :completed => Vector{Dict{Symbol, Any}}()
         )   
 
         main_task[:mytask] = pointer_from_objref(main_task)
-        _torc_tls_set_id(ctx.rank); _torc_tls_set_curr_task(main_task)
+        _torc_tls_set_id(1); _torc_tls_set_curr_task(main_task)
 
     end
 
     if TORC_USE_SERVER
         ThreadPinning.@spawnat Threads.nthreads() server_thread()
 
-        lock(server_thread_init) do
-            wait(server_thread_init)
+        lock(server_thread_lock) do
+            wait(server_thread_lock)
         end
     end
     
-    global torc_last_qid = Atomic{UInt64}(ctx.rank * TORC_NUM_WORKERS)
-    MPI.Barrier(comm)
+    global torc_last_qid = Threads.Atomic{UInt64}(ctx.rank * TORC_NUM_WORKERS)
+    MPI.Barrier(ctx.comm)
 
 end
 
 function launch(func::Function)
     num_workers = TORC_USE_SERVER ? Threads.nthreads() - 1 : Threads.nthreads()
     roles = Vector{Function}(undef, num_workers)
-    roles[1] = () -> (ctx.rank == 0 ? (func(); _finalize()) : worker(0))
+    roles[1] = () -> (ctx.rank == 0 ? (func(); _finalize()) : worker(1))
     for i in 2:num_workers
         roles[i] = () -> (worker(i))
     end
 
-    MPI.Barrier(comm)
+    MPI.Barrier(ctx.comm)
     # VERY IMPORTANT: there is an implicit barrier at the end of the @threads block.
     # That’s why, unlike the Python version, we also call finalize() here on the main thread of the master node.
     # If we called it as a separate call after launch(), the main thread would never reach it because of the implicit barrier.
-    @threads :static for i in 1:num_workers
+    Threads.@threads :static for i in 1:num_workers
         roles[i]()
-    end
+    end    
 end
 
 function submit(func, args...; qid = -1, callback = nothing, async_callback = true, counted = true, kwargs...)
@@ -140,27 +140,27 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback = tr
 
     # rr if the user didn't provide a specific node id
     if qid == -1
-        qid = torc_last_qid[] == ctx.num_procs * TORC_NUM_WORKERS ?
-            atomic_xchg!(torc_last_qid, Int64(0)) :
-            atomic_add!(torc_last_qid, Int64(1))
+        qid = torc_last_qid[] == ctx.num_procs * TORC_NUM_WORKERS - 1 ?
+            Threads.atomic_xchg!(torc_last_qid, UInt64(0)) :
+            Threads.atomic_add!(torc_last_qid, UInt64(1))
         qid = trunc(UInt64, qid / TORC_NUM_WORKERS)
     end
 
     task = create_task(func, callback, async_callback, counted, args...; kwargs...)
-    task[:mytask] = pointer_from_objref(task)
+    task[:mytask] = UInt64(pointer_from_objref(task))
 
-    counted ? atomic_add!(torc_created, UInt64(1)) : nothing
+    counted ? Threads.atomic_add!(torc_created, UInt64(1)) : nothing
     
     if !isnothing(callback)
         cb_task = create_cb_task(callback, counted, task[:level])
-        counted ? atomic_add!(torc_created, UInt64(1)) : nothing
+        counted ? Threads.atomic_add!(torc_created, UInt64(1)) : nothing
         task[:cbtask] = cb_task
     else
         task[:cbtask] = nothing
     
     end
 
-    task_f = Task(task); task[:myfuture] = pointer_from_objref(task_f)
+    task_f = torcTask(task); task[:myfuture] = UInt64(pointer_from_objref(task_f))
     ctx.rank == qid ? enqueue(task[:level], task) : begin
         task[:type] = "enqueue"
         MPI.send(task, qid, TORC_SERVER_TAG, ctx.comm)
@@ -171,17 +171,17 @@ end
 
 function create_task(f::Function, callback::Union{Function, Nothing}, async_callback::Bool, counted::Bool, args...; kwargs...)
     parent = _torc_tls_get_curr_task()
-    atomic_add!(parent[:deps], UInt64(1)) 
+    Threads.atomic_add!(parent[:deps], UInt64(1)) 
 
     Dict(
         :f => f,
         :callback => callback,
         :async_callback => async_callback,
         :counted => counted,
-        :deps => Atomic{UInt64}(0),
-        :completed => ConcurrentVector{Dict{Symbol, Any}}(),
+        :deps => Threads.Atomic{UInt64}(0),
+        :completed => Vector{Dict{Symbol, Any}}(),
         :homenode => ctx.rank,
-        :parent => pointer_from_objref(parent),
+        :parent => UInt64(pointer_from_objref(parent))  ,
         :level => min(parent[:level] + 1, TORC_QUEUE_LEVELS),
         :out => nothing,
         :args => args,
@@ -191,14 +191,14 @@ end
 
 function create_cb_task(f::Function, counted::Bool, level::UInt64)
     parent = _torc_tls_get_curr_task()
-    atomic_add!(parent[:deps], UInt64(1)) 
+    Threads.atomic_add!(parent[:deps], UInt64(1)) 
 
     Dict(
         :f => f,
         :counted => counted,
-        :deps => Atomic{UInt64}(0),
+        :deps => Threads.Atomic{UInt64}(0),
         :homenode => ctx.rank,
-        :parent => pointer_from_objref(parent),
+        :parent => UInt64(pointer_from_objref(parent)),
         :level => level,
         :out => nothing,
         :args => (),
@@ -208,11 +208,29 @@ end
 
 function worker(torc_id)
     _torc_tls_set_id(torc_id)
-    _task_scheduler_loop()
+    while true
+        task = dequeue()
+        isnothing(task) ? break : nothing
+
+        if isempty(task)
+            if ctx.num_procs > 1 && TORC_STEALING_ENABLED
+                if task[:type] == "nowork"
+                    sleep(TORC_WORKER_YIELDTIME)
+                    continue
+                end
+            else
+                sleep(TORC_WORKER_YIELDTIME)
+                continue
+            end
+        end
+
+        ctx.num_procs > 1 ? sleep(TORC_TASK_YIELDTIME) : nothing
+        work(task)
+    end
 end
 
 function work(task)
-    _torc_tls_get_curr_task(task)
+    _torc_tls_set_curr_task(task)
 
     func = task[:f]; args = task[:args]; kwargs = task[:kwargs] 
     y = func(args...;  kwargs...) # unpacking of args into individual args
@@ -222,12 +240,12 @@ function work(task)
     # due to the existing reference, regardless of whether the result (y) is a primitive type (copied automatically) 
     # or a composite object (see object_ex.jl toy example)
     task[:out] = y 
+    task[:counted] ? Threads.atomic_add!(torc_executed, UInt64(1)) : nothing
 
     if ctx.rank == task[:homenode]
-        
         parent = unsafe_pointer_to_objref(Ptr{UInt64}(task[:parent])) 
-        atomic_sub!(parent[:deps], UInt64(1)) 
-        push!(parent[:completed], task)
+        Threads.atomic_sub!(parent[:deps], UInt64(1))
+        lock(completed_tasks_lock); push!(parent[:completed], task); unlock(completed_tasks_lock)
 
         !isnothing(task[:callback]) ? exec_task_callback(task) : nothing
     else
@@ -236,78 +254,75 @@ function work(task)
         # type → label identifying the message
         # mytask → pointer to the original task dictionary
         # out → the result of the completed task
-        filter!((k, v) -> k in (:type, :mytask, :out), task) 
-        
-        MPI.send(task, dest = dest, tag = TORC_SERVER_TAG)
+        filter!(((k, v),) -> k in (:type, :mytask, :out), task)
+    
+        MPI.send(task, dest, TORC_SERVER_TAG, ctx.comm)
     end
-
-    task[:counted] ? atomic_add!(torc_executed, UInt64(1)) : nothing
 
 end
 
 function server_thread()
     _torc_tls_set_id(Threads.nthreads())
     global torc_exit_flag = false
-    lock(server_thread_init) do
-        notify(server_thread_init)
+    
+    lock(server_thread_lock) do
+        notify(server_thread_lock)
     end
-
+    
     while true
-        while true
-            flag, status = MPI.Iprobe(MPI.ANY_SOURCE, TORC_SERVER_TAG, ctx.comm; status = status)
-            flag ? break : sleep(TORC_SERVER_YIELDTIME)
+        flag, status = false, nothing
+        while !flag
+            flag, status = MPI.Iprobe(ctx.comm, MPI.Status; source = MPI.ANY_SOURCE, tag = MPI.ANY_TAG)
+            flag || sleep(TORC_SERVER_YIELDTIME)
         end
 
-        src_rank = MPI.Get_source(status); src_tag = MPI.Get_tag(status)
-        task, _ = MPI.recv(src_rank, src_tag, ctx.comm; status = status)
+        task = MPI.recv(ctx.comm; source = status.source, tag = TORC_SERVER_TAG)
 
         @match task[:type] begin 
             "exit" => begin
                 global torc_exit_flag = true
+                
                 # add TORC_NUM_WORKERS termination signals to the last level so that all worker threads are notified to exit
-                foreach(_ -> enqueue(TORC_QUEUE_LEVELS + 1, nothing), 1:TORC_NUM_WORKERS)
-                return
+                ctx.rank != 0 && foreach(_ -> enqueue(TORC_QUEUE_LEVELS + 1, nothing), 1:TORC_NUM_WORKERS)
+
+                # notify the master node's server thread to exit (TODO: find a better way to do this)
+                ctx.rank == 1 && _notify_master_server_thread()
+                
+                break
             end
 
             "enqueue" => begin
-                task[:source_rank] = src_rank; task[:source_tag] = src_tag
                 enqueue(task[:level], task)
             end
 
             "answer" => begin
                 # phadjido performs deepcopy here (task[:mytask]) as well. I think it's unnecessary for the same reason as above
                 native_task = unsafe_pointer_to_objref(Ptr{UInt64}(task[:mytask]))
-                native_task[:out] = task[:out]
+                native_task[:out] =  task[:out]
                 parent = unsafe_pointer_to_objref(Ptr{UInt64}(native_task[:parent]))
-                atomic_sub!(parent[:deps], UInt64(1))      
+                Threads.atomic_sub!(parent[:deps], UInt64(1))  
+                lock(completed_tasks_lock); push!(parent[:completed], native_task); unlock(completed_tasks_lock)
                 
-                !isnothing(task[:callback]) ? exec_task_callback(task) : nothing
+                !isnothing(native_task[:callback]) ? exec_task_callback(task) : nothing
 
             end
 
             "steal" => begin
-                @match dequeue_steal() begin
-                    nothing => begin
-                        push!(torc_queue[TORC_QUEUE_LEVELS + 1], nothing)
-                        Dict(:type => "nowork") 
-                    end
-
-                    task::Dict if isempty(task) => begin
-                        task[:type] = "nowork"
-                        task
-                    end
-
-                    task::Dict => begin
-                        task[:type] = "stolen"
-                        task
-                    end
-                end |> t -> MPI.send(t, src_rank, src_tag, ctx.comm)
+                task = dequeue_steal()
+                t = task === nothing ? (push!(torc_queue[TORC_QUEUE_LEVELS + 1], nothing); Dict(:type=>"nowork")) :
+                    (task[:type] = isempty(task) ? "nowork" : "stolen"; task)
+                MPI.send(t, src_rank, src_tag, ctx.comm)
             end
 
             _ => begin
                 println("Unknown task type: ", task[:type]) # TODO: add logger
             end
         end
+    end
+
+    Threads.atomic_xchg!(server_thread_completion, true)
+    lock(server_thread_lock) do
+        notify(server_thread_lock)
     end
 end
 
@@ -318,32 +333,26 @@ function exec_task_callback(task)
     # if the callback is async, submit it to the queue for later execution, otherwise execute it immediately
     task[:async_callback] ? enqueue(cb_task[:level], cb_task) : begin
         cb_task[:f](cb_task[:args])
-        task[:counted] ? atomic_add!(torc_executed, UInt64(1)) : nothing
+        task[:counted] ? Threads.Atomic_add!(torc_executed, UInt64(1)) : nothing
     end
 end
 
 # maybe not inline
-@inline function enqueue(level::Int, task::Union{Dict{Symbol, Any}, Nothing})
+@inline function enqueue(level::UInt64, task::Union{Dict{Symbol, Any}, Nothing})
     push!(torc_queue[level], task)
 end
 
 function dequeue()
     # try to get a task from innermost to outermost level
     # (innermost tasks have highest priority and the idea is to remain local to the node that submitted them)
-    for level in 1:TORC_QUEUE_LEVELS
+    for level in 1:TORC_QUEUE_LEVELS + 1
         task = maybepopfirst!(torc_queue[level]) # -> returns (Some(T), nothing)
         if !isnothing(task)
             return something(task) 
         end
-    end
-    
-    # check the last level's queue for termination signal
-    task = maybepopfirst!(torc_queue[TORC_QUEUE_LEVELS + 1])    
-    if !isnothing(task) 
-        return something(task)
-    end
-    # phadjido had sleep() in both functions, which caused x2 idle time - we keep sleep() only in the _task_scheduler_loop()
+    end    
     Dict()
+    # phadjido had sleep() in both functions, which caused x2 idle time - we keep sleep() only in the _task_scheduler_loop()
 end
 
 function dequeue_steal()
@@ -360,7 +369,7 @@ function dequeue_steal()
     Dict()
 end
 
-function _task_scheduler_loop()
+function wait_tasks_scheduler_loop()
     while true
         task = dequeue()
         isnothing(task) ? break : nothing
@@ -382,17 +391,17 @@ function _task_scheduler_loop()
     end
 end
 
-function wait(tasks = nothing; return_completed = false)
-    isnothing(tasks) || return waitspec(tasks, return_completed)
-    waitall(return_completed)
+function torc_wait(tasks = nothing; return_completed = false)
+    isnothing(tasks) || return _waitspec(tasks, return_completed)
+    _waitall(return_completed)
 end
 
-function waitall(return_completed::Bool)
+function _waitall(return_completed::Bool)
     main_task = _torc_tls_get_curr_task()
 
    # the thread executing the task that called wait() becomes a worker thread until all its child tasks have completed
     while main_task[:deps][] > 0
-        _task_scheduler_loop()
+        wait_tasks_scheduler_loop()
     end
 
     _torc_tls_set_curr_task(main_task)
@@ -416,10 +425,10 @@ function waitall(return_completed::Bool)
     return_completed ? [unsafe_pointer_to_objref(Ptr{UInt64}(task[:myfuture])) for task in main_task[:completed]] : nothing
 end
 
-function waitspec(tasks::Vector{Dict{Symbol, Any}}, return_completed::Bool)
+function _waitspec(tasks::Vector{Dict{Symbol, Any}}, return_completed::Bool)
     main_task = _torc_tls_get_curr_task()
     rec_tasks = Dict{Ptr{Nothing}, Bool}()
-    pending_tasks = Task[]
+    pending_tasks = torcTask[]
 
     for task in tasks
         t = task.desc[:mytask]
@@ -434,39 +443,50 @@ function waitspec(tasks::Vector{Dict{Symbol, Any}}, return_completed::Bool)
 
     # the thread executing the task that called wait() becomes a worker thread until all the specified (child) tasks have completed
     while !all(t -> t in curr_completed_tasks, pending_tasks)
-        _task_scheduler_loop()
+        wait_tasks_scheduler_loop()
         curr_completed_tasks = [task[:mytask] for task in main_task[:completed]]
     end
 
     _torc_tls_set_curr_task(main_task)
 
     # [BugFix] same as above in waitall()
-    return_completed ? [task for task in tasks if task.desc[:mytask] in curr_completed_tasks] : nothing
+    return_completed ? [task for task in tasks if task.desc[:mytask] in curr_completed_tasks] : nothing # condition -> avoid duplicates
 end
 
 function _terminate_nodes()
     foreach(node -> MPI.send(Dict(:type => "exit"), node, TORC_SERVER_TAG, ctx.comm), 1:(ctx.num_procs - 1))
 end
 
-function finalize()
+function _notify_master_server_thread()
+    MPI.send(Dict(:type => "exit"), 0, TORC_SERVER_TAG, ctx.comm)
+end
+
+function torc_finalize()
+    lock(server_thread_lock) do
+        while !server_thread_completion[]
+            wait(server_thread_lock)
+        end
+    end
+    
     _torc_stats()
+    
     MPI.Barrier(ctx.comm)
     MPI.Finalize()
 end
 
 function _finalize()
-    # in the corresponding python func Phadjido placed the termination signals 
+    # in the corresponding python func phadjido placed the termination signals 
     # in the first (0) level of the queue 
     # it works because after the main task completes, there are no more tasks, so worker threads 
     # eventually reach level 0 and find the termination signals. 
     # however, it is more logical to place them in the last level of the queue, 
     # since that level is intended for this.
-    foreach(_ -> enqueue(TORC_QUEUE_LEVELS + 1, nothing), 1:TORC_NUM_WORKERS)
-    ctx.num_nodes > 1 ? _terminate_nodes() : nothing
+    foreach(_ -> enqueue(TORC_QUEUE_LEVELS + 1, nothing), 1:TORC_NUM_WORKERS) 
+    ctx.num_procs > 1 ? _terminate_nodes() : nothing
 end
 
 function _torc_stats()
-    println("TORCJULIA: node[$(ctx.rank)]: created=$(atomic_xchg!(torc_created, UInt64(0))), executed=$(atomic_xchg!(torc_executed, UInt64(0)))")
+    println("TORCJULIA: node[$(ctx.rank)]: created=$(Threads.atomic_xchg!(torc_created, UInt64(0))), executed=$(Threads.atomic_xchg!(torc_executed, UInt64(0)))")
     flush(stdout)
 end
     
