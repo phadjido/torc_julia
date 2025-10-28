@@ -33,7 +33,7 @@ const TORC_NUM_WORKERS, TORC_USE_SERVER = ctx.num_procs == 1 ? (Threads.nthreads
 const torc_tls_id = fill(Int(-1), Threads.nthreads()) # maps the os-level thread IDs to the torc-assigned IDs
 const torc_tls_curr_task = [Ref{Dict{Symbol, Any}}() for _ in 1:Threads.nthreads()]
 
-const torc_queue = [ConcurrentQueue{Union{Dict{Symbol, Any}, Nothing}}() for _ in 1:(TORC_QUEUE_LEVELS + 1)]
+const torc_queue = [ConcurrentQueue{Union{Dict{Symbol, Any}, Nothing}}() for _ in 1:(TORC_QUEUE_LEVELS + 1)] 
 
 const torc_executed = Threads.Atomic{UInt64}(0)
 const torc_created = Threads.Atomic{UInt64}(0)
@@ -82,6 +82,8 @@ function Base.finalize(task::torcTask)
     end
     empty!(task.desc) 
 end
+
+const node_created_tasks = ConcurrentQueue{torcTask}()
 
 function init()
     if ctx.rank == 0
@@ -161,6 +163,8 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback = tr
     end
 
     task_f = torcTask(task); task[:myfuture] = UInt64(pointer_from_objref(task_f))
+    push!(node_created_tasks, task_f)
+
     ctx.rank == qid ? enqueue(task[:level], task) : begin
         task[:type] = "enqueue"
         MPI.send(task, qid, TORC_SERVER_TAG, ctx.comm)
@@ -235,8 +239,9 @@ function work(task)
     func = task[:f]; args = task[:args]; kwargs = task[:kwargs] 
     y = func(args...;  kwargs...) # unpacking of args into individual args
     
-    # phadjido performs a deepcopy here. I consider this unnecessary because the torcTask object returned by submit()
-    # always holds a reference to the task's dict, including its :out field. 
+    # phadjido performs a deepcopy here. I consider this unnecessary because node_created_tasks
+    # already holds references to each task’s `torcTask` object,
+    # and every `torcTask` object keeps a reference to its task dictionary via the `desc` field which also includes the `:out` field.
     # Therefore, the object persists beyond this function's scope, so the GC will not destroy it, 
     # whether the result (y) is a primitive (copied automatically) or a composite object 
     # (see object_ex.jl toy example).
