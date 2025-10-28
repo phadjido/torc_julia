@@ -112,6 +112,8 @@ function init()
         end
     end
 
+    torc_last_qid[] = ctx.rank * TORC_NUM_WORKERS
+
     MPI.Barrier(ctx.comm)
 end
 
@@ -148,6 +150,7 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback = tr
             qid = torc_last_qid[]; torc_last_qid[] = qid == ctx.num_procs * TORC_NUM_WORKERS - 1 ? 0 : qid + 1
         end
         qid = trunc(UInt64, qid / TORC_NUM_WORKERS)
+        println("node -> $(ctx.rank) | qid -> $qid")
     end
 
     task = create_task(func, callback, async_callback, counted, args...; kwargs...)
@@ -169,7 +172,6 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback = tr
 
     ctx.rank == qid ? enqueue(task[:level], task) : begin
         task[:type] = "enqueue"
-        println("node $(ctx.rank) moirase")
         MPI.send(task, qid, TORC_SERVER_TAG, ctx.comm)
     end
 
