@@ -8,6 +8,7 @@ using ThreadPinning
 using ConcurrentCollections
 
 using Match
+using Crayons
 
 struct MPIContext
     comm::MPI.Comm
@@ -37,9 +38,12 @@ const torc_queue = [ConcurrentQueue{Union{Dict{Symbol, Any}, Nothing}}() for _ i
 
 const torc_executed = Threads.Atomic{UInt64}(0)
 const torc_created = Threads.Atomic{UInt64}(0)
+const torc_last_qid = Ref{UInt64}(0) 
 const server_thread_completion = Threads.Atomic{Bool}(false)
+
 const server_thread_lock = Threads.Condition()
 const completed_tasks_lock = Threads.SpinLock()
+const qid_update_lock = Threads.SpinLock()
 
 @inline function _torc_tls_get_id()
     torc_tls_id[Threads.threadid()]
@@ -107,10 +111,8 @@ function init()
             wait(server_thread_lock)
         end
     end
-    
-    global torc_last_qid = Threads.Atomic{UInt64}(ctx.rank * TORC_NUM_WORKERS)
-    MPI.Barrier(ctx.comm)
 
+    MPI.Barrier(ctx.comm)
 end
 
 function launch(func::Function)
@@ -142,9 +144,9 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback = tr
 
     # rr if the user didn't provide a specific node id
     if qid == -1
-        qid = torc_last_qid[] == ctx.num_procs * TORC_NUM_WORKERS - 1 ?
-            Threads.atomic_xchg!(torc_last_qid, UInt64(0)) :
-            Threads.atomic_add!(torc_last_qid, UInt64(1))
+        lock(qid_update_lock) do
+            qid = torc_last_qid[]; torc_last_qid[] = qid == ctx.num_procs * TORC_NUM_WORKERS - 1 ? 0 : qid + 1
+        end
         qid = trunc(UInt64, qid / TORC_NUM_WORKERS)
     end
 
@@ -167,6 +169,7 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback = tr
 
     ctx.rank == qid ? enqueue(task[:level], task) : begin
         task[:type] = "enqueue"
+        println("node $(ctx.rank) moirase")
         MPI.send(task, qid, TORC_SERVER_TAG, ctx.comm)
     end
 
@@ -251,9 +254,11 @@ function work(task)
     if ctx.rank == task[:homenode]
         parent = unsafe_pointer_to_objref(Ptr{UInt64}(task[:parent])) 
         Threads.atomic_sub!(parent[:deps], UInt64(1))
-        lock(completed_tasks_lock); push!(parent[:completed], task); unlock(completed_tasks_lock)
-
+        lock(completed_tasks_lock) do
+            push!(parent[:completed], task)
+        end
         !isnothing(task[:callback]) ? exec_task_callback(task) : nothing
+
     else
         task[:type] = "answer"; dest = task[:homenode]
         # keep only the essential fields for the server thread on the home node
@@ -468,9 +473,11 @@ function _notify_master_server_thread()
 end
 
 function torc_finalize()
-    lock(server_thread_lock) do
-        while !server_thread_completion[]
-            wait(server_thread_lock)
+    if TORC_USE_SERVER
+        lock(server_thread_lock) do
+            while !server_thread_completion[]
+                wait(server_thread_lock)
+            end
         end
     end
     
@@ -492,7 +499,7 @@ function _finalize()
 end
 
 function _torc_stats()
-    println("TORCJULIA: node[$(ctx.rank)]: created=$(Threads.atomic_xchg!(torc_created, UInt64(0))), executed=$(Threads.atomic_xchg!(torc_executed, UInt64(0)))")
+    println(Crayon(foreground = :green)("TORCJULIA: node[$(ctx.rank)]: created=$(Threads.atomic_xchg!(torc_created, UInt64(0))), executed=$(Threads.atomic_xchg!(torc_executed, UInt64(0)))"))
     flush(stdout)
 end
     
