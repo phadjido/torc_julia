@@ -23,7 +23,7 @@ catch
     false
 end
 
-logger.init_logger(@__MODULE__, Logging.Debug)
+logger.init_logger(Logging.Debug)
 
 struct MPIContext
     comm::Any
@@ -53,7 +53,7 @@ const TORC_NUM_WORKERS, TORC_USE_SERVER = ctx.num_procs == 1 ? (Threads.nthreads
 const torc_tls_id = fill(Int(-1), Threads.nthreads()) # maps the os-level thread IDs to the torc-assigned IDs
 const torc_tls_curr_task = [Ref{Dict{Symbol, Any}}() for _ in 1:Threads.nthreads()]
 
-const torc_queue = [ConcurrentQueue{Union{Dict{Symbol, Any}, Nothing}}() for _ in 1:(TORC_QUEUE_LEVELS + 1)] 
+const torc_queue = [ConcurrentQueue{Union{Dict{Symbol, Any}, Nothing}}() for _ in 1:(TORC_QUEUE_LEVELS)] 
 
 const torc_executed = Threads.Atomic{UInt64}(0)
 const torc_created = Threads.Atomic{UInt64}(0)
@@ -143,8 +143,6 @@ function init()
     end
 
     torc_last_qid[] = ctx.rank * TORC_NUM_WORKERS
-
-    MPI_mod.Barrier(ctx.comm)
 end
 
 function launch(func::Function)
@@ -163,7 +161,7 @@ function launch(func::Function)
     # If we called it as a separate call after launch(), the main thread would never reach it because of the implicit barrier.
     Threads.@threads :static for i in 1:num_workers
         roles[i]()
-    end    
+    end 
 end
 
 function submit(func, args...; qid = -1, callback = nothing, async_callback = true, counted = true, kwargs...)
@@ -328,7 +326,7 @@ function server_thread()
                 global torc_exit_flag = true
                 
                 # add TORC_NUM_WORKERS termination signals to the last level so that all worker threads are notified to exit
-                ctx.rank != 0 && foreach(_ -> enqueue(TORC_QUEUE_LEVELS + 1, nothing), 1:TORC_NUM_WORKERS)
+                ctx.rank != 0 && foreach(_ -> enqueue(UInt64(1), nothing), 1:TORC_NUM_WORKERS)
 
                 # notify the master node's server thread to exit (TODO: find a better way to do this)
                 ctx.rank == 1 && _notify_master_server_thread()
@@ -354,7 +352,7 @@ function server_thread()
 
             "steal" => begin
                 task = dequeue_steal()
-                t = task === nothing ? (push!(torc_queue[TORC_QUEUE_LEVELS + 1], nothing); Dict(:type=>"nowork")) :
+                t = task === nothing ? (push!(torc_queue[UInt64(1)], nothing); Dict(:type=>"nowork")) :
                     (task[:type] = isempty(task) ? "nowork" : "stolen"; task)
                 MPI_mod.send(t, src_rank, src_tag, ctx.comm)
             end
@@ -390,7 +388,7 @@ end
 function dequeue()
     # try to get a task from innermost to outermost level
     # (innermost tasks have highest priority and the idea is to remain local to the node that submitted them)
-    for level in 1:TORC_QUEUE_LEVELS + 1
+    for level in 1:TORC_QUEUE_LEVELS
         task = maybepopfirst!(torc_queue[level]) # -> returns (Some(T), nothing)
         if !isnothing(task)
             return something(task) 
@@ -528,7 +526,7 @@ function _finalize()
     # eventually reach level 0 and find the termination signals. 
     # however, it is more logical to place them in the last level of the queue, 
     # since that level is intended for this.
-    foreach(_ -> enqueue(TORC_QUEUE_LEVELS + 1, nothing), 1:TORC_NUM_WORKERS) 
+    foreach(_ -> enqueue(UInt64(1), nothing), 1:TORC_NUM_WORKERS) 
     ctx.num_procs > 1 ? _terminate_nodes() : nothing
 end
 
