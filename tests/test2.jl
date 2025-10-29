@@ -1,5 +1,5 @@
 include("../torc/src/torc.jl")
-import .torc as torcjulia
+import .torcjulia
 
 function fib(n::UInt64)
     
@@ -27,7 +27,7 @@ function fib(n::UInt64)
 end
 
 function main() 
-    n = UInt64(40)
+    n = UInt64(42)
     start_time = time_ns() * 1e-9
     result = fib(n)
     end_time = time_ns() * 1e-9
@@ -35,4 +35,5 @@ function main()
     println("Total time {fib($n)}: $(round(end_time - start_time, digits = 5)) seconds")
 end
 
+# torcjulia.set_logger_level(Logging.Warn)
 torcjulia.start(main)

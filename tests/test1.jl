@@ -1,5 +1,5 @@
 include("../torc/src/torc.jl")
-import .torc as torcjulia
+import .torcjulia
 
 function work(x)
     sleep(0.2) 

@@ -26,11 +26,14 @@ def fib(n):
 
 
 def main():
-    n = 40
-    t1 = time_()
+    n = 42
+    start_time = time_()
     result = fib(n)
-    print(f"total time for fib({n}) = {time_() - t1:.4f} sec")
-    print(f"fib({n}) = {result}")
+    end_time = time_()
+    print(f"Result {{fib({n})}}: {result}")
+    print(f"Total time {{fib({n})}}: {end_time - start_time:.5f} seconds")
+    
+
 
 
 if __name__ == "__main__":

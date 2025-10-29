@@ -1,5 +1,7 @@
 include("../torc/src/torc.jl")
-import .torc as torcjulia
+import .torcjulia
+
+using Logging
 
 function montecarlo_pi_part(trials::Int64)
     inside = 0
@@ -30,4 +32,5 @@ function main()
     println("Total time: $(round(end_time - start_time, digits = 5)) seconds")
 end
 
+# torcjulia.set_logger_level(Logging.Warn)
 torcjulia.start(main)
