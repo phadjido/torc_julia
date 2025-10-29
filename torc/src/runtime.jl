@@ -3,28 +3,45 @@ module runtime
 include("config.jl")    
 using .config
 
-using MPI
+include("mpi.jl")
+import .dummyMPI: COMM, THREAD_MULTIPLE, COMM_WORLD, Barrier, Comm_rank, Comm_size, Query_thread
+
+include("logger.jl")    
+using Logging
+import .logger:init_logger, set_logger_level
+
 using ThreadPinning
 using ConcurrentCollections
 
 using Match
 using Crayons
 
+const HAS_MPI = try
+    @eval using MPI
+    true
+catch
+    false
+end
+
+logger.init_logger(@__MODULE__, Logging.Debug)
+
 struct MPIContext
-    comm::MPI.Comm
+    comm::Any
     rank::UInt64
     num_procs::UInt64
 end
 
-function MPIContext()
+if HAS_MPI
+    @debug "MPI module successfully imported"
     MPI.Init_thread(MPI.THREAD_MULTIPLE)
-    comm = MPI.COMM_WORLD
-    rank = MPI.Comm_rank(comm)
-    num_procs = MPI.Comm_size(comm)
-    return MPIContext(comm, rank, num_procs)
+    const ctx = MPIContext(MPI.COMM_WORLD, MPI.Comm_rank(MPI.COMM_WORLD), MPI.Comm_size(MPI.COMM_WORLD))
+else
+    @warn "MPI could not be imported, loading dummy MPI module."
+    MPI = dummyMPI
+    const ctx = MPIContext(dummyMPI.COMM_WORLD, dummyMPI.Comm_rank(dummyMPI.COMM_WORLD), dummyMPI.Comm_size(dummyMPI.COMM_WORLD))
 end
 
-const ctx = MPIContext()
+const MPI_mod = HAS_MPI ? MPI : dummyMPI
 
 const TORC_STEALING_ENABLED = get(ENV, "TORC_STEALING", "False") == "True"
 const TORC_SERVER_YIELDTIME = (arg = tryparse(Float64, get(ENV, "TORC_SERVER_YIELDTIME", "0.01"))) === nothing ? 0.01 : arg
@@ -61,17 +78,17 @@ end
     torc_tls_curr_task[Threads.threadid()][] = task
 end
 
-mutable struct torcTask
+mutable struct TorcTask
     desc::Dict{Symbol,Any}   
 end
 
-@inline input(task::torcTask) = task.desc[:args]
+@inline input(task::TorcTask) = task.desc[:args]
 
-@inline kw_input(task::torcTask) = task.desc[:kwargs]
+@inline kw_input(task::TorcTask) = task.desc[:kwargs]
 
-@inline result(task::torcTask) = task.desc[:out]
+@inline result(task::TorcTask) = task.desc[:out]
 
-function Base.finalize(task::torcTask)
+function Base.finalize(task::TorcTask)
     if haskey(task.desc, :parent)
         delete!(task.desc, :parent)
     end
@@ -87,7 +104,7 @@ function Base.finalize(task::torcTask)
     empty!(task.desc) 
 end
 
-const node_created_tasks = ConcurrentQueue{torcTask}()
+const node_created_tasks = ConcurrentQueue{TorcTask}()
 
 function init()
     if ctx.rank == 0
@@ -114,7 +131,7 @@ function init()
 
     torc_last_qid[] = ctx.rank * TORC_NUM_WORKERS
 
-    MPI.Barrier(ctx.comm)
+    MPI_mod.Barrier(ctx.comm)
 end
 
 function launch(func::Function)
@@ -125,7 +142,7 @@ function launch(func::Function)
         roles[i] = () -> (worker(i))
     end
 
-    MPI.Barrier(ctx.comm)
+    MPI_mod.Barrier(ctx.comm)
     # VERY IMPORTANT: there is an implicit barrier at the end of the @threads block.
     # That’s why, unlike the Python version, we also call finalize() here on the main thread of the master node.
     # If we called it as a separate call after launch(), the main thread would never reach it because of the implicit barrier.
@@ -150,7 +167,6 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback = tr
             qid = torc_last_qid[]; torc_last_qid[] = qid == ctx.num_procs * TORC_NUM_WORKERS - 1 ? 0 : qid + 1
         end
         qid = trunc(UInt64, qid / TORC_NUM_WORKERS)
-        println("node -> $(ctx.rank) | qid -> $qid")
     end
 
     task = create_task(func, callback, async_callback, counted, args...; kwargs...)
@@ -167,12 +183,12 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback = tr
     
     end
 
-    task_f = torcTask(task); task[:myfuture] = UInt64(pointer_from_objref(task_f))
+    task_f = TorcTask(task); task[:myfuture] = UInt64(pointer_from_objref(task_f))
     push!(node_created_tasks, task_f)
 
     ctx.rank == qid ? enqueue(task[:level], task) : begin
         task[:type] = "enqueue"
-        MPI.send(task, qid, TORC_SERVER_TAG, ctx.comm)
+        MPI_mod.send(task, qid, TORC_SERVER_TAG, ctx.comm)
     end
 
     task_f
@@ -245,8 +261,8 @@ function work(task)
     y = func(args...;  kwargs...) # unpacking of args into individual args
     
     # phadjido performs a deepcopy here. I consider this unnecessary because node_created_tasks
-    # already holds references to each task’s `torcTask` object,
-    # and every `torcTask` object keeps a reference to its task dictionary via the `desc` field which also includes the `:out` field.
+    # already holds references to each task’s `TorcTask` object,
+    # and every `TorcTask` object keeps a reference to its task dictionary via the `desc` field which also includes the `:out` field.
     # Therefore, the object persists beyond this function's scope, so the GC will not destroy it, 
     # whether the result (y) is a primitive (copied automatically) or a composite object 
     # (see object_ex.jl toy example).
@@ -269,7 +285,7 @@ function work(task)
         # out → the result of the completed task
         filter!(((k, v),) -> k in (:type, :mytask, :out), task)
     
-        MPI.send(task, dest, TORC_SERVER_TAG, ctx.comm)
+        MPI_mod.send(task, dest, TORC_SERVER_TAG, ctx.comm)
     end
 
 end
@@ -285,11 +301,11 @@ function server_thread()
     while true
         flag, status = false, nothing
         while !flag
-            flag, status = MPI.Iprobe(ctx.comm, MPI.Status; source = MPI.ANY_SOURCE, tag = MPI.ANY_TAG)
+            flag, status = MPI_mod.Iprobe(ctx.comm, MPI_mod.Status; source = MPI_mod.ANY_SOURCE, tag = MPI_mod.ANY_TAG)
             flag || sleep(TORC_SERVER_YIELDTIME)
         end
 
-        task = MPI.recv(ctx.comm; source = status.source, tag = TORC_SERVER_TAG)
+        task = MPI_mod.recv(ctx.comm; source = status.source, tag = TORC_SERVER_TAG)
 
         @match task[:type] begin 
             "exit" => begin
@@ -324,7 +340,7 @@ function server_thread()
                 task = dequeue_steal()
                 t = task === nothing ? (push!(torc_queue[TORC_QUEUE_LEVELS + 1], nothing); Dict(:type=>"nowork")) :
                     (task[:type] = isempty(task) ? "nowork" : "stolen"; task)
-                MPI.send(t, src_rank, src_tag, ctx.comm)
+                MPI_mod.send(t, src_rank, src_tag, ctx.comm)
             end
 
             _ => begin
@@ -441,7 +457,7 @@ end
 function _waitspec(tasks::Vector{Dict{Symbol, Any}}, return_completed::Bool)
     main_task = _torc_tls_get_curr_task()
     rec_tasks = Dict{Ptr{Nothing}, Bool}()
-    pending_tasks = torcTask[]
+    pending_tasks = TorcTask[]
 
     for task in tasks
         t = task.desc[:mytask]
@@ -467,11 +483,11 @@ function _waitspec(tasks::Vector{Dict{Symbol, Any}}, return_completed::Bool)
 end
 
 function _terminate_nodes()
-    foreach(node -> MPI.send(Dict(:type => "exit"), node, TORC_SERVER_TAG, ctx.comm), 1:(ctx.num_procs - 1))
+    foreach(node -> MPI_mod.send(Dict(:type => "exit"), node, TORC_SERVER_TAG, ctx.comm), 1:(ctx.num_procs - 1))
 end
 
 function _notify_master_server_thread()
-    MPI.send(Dict(:type => "exit"), 0, TORC_SERVER_TAG, ctx.comm)
+    MPI_mod.send(Dict(:type => "exit"), 0, TORC_SERVER_TAG, ctx.comm)
 end
 
 function torc_finalize()
@@ -485,8 +501,8 @@ function torc_finalize()
     
     _torc_stats()
     
-    MPI.Barrier(ctx.comm)
-    MPI.Finalize()
+    MPI_mod.Barrier(ctx.comm)
+    MPI_mod.Finalize()
 end
 
 function _finalize()
