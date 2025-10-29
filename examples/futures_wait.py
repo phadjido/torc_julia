@@ -1,6 +1,6 @@
 # shows that wait returns the same Future objects as submit
 # in torcpy, wait() creates new (TaskT) objects; it should return the same future objects as submit (see comment -> wait funcs [runtime.jl])
-# # this is already supported in torcjulia (see comment -> wait funcs [runtime.jl])
+# this is already supported in torcjulia (see comment -> wait funcs [runtime.jl])
 from concurrent.futures import ThreadPoolExecutor, wait
 
 def square(x):

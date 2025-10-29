@@ -1,3 +1,8 @@
+# demonstrates how julia maintains object references across threads.
+# The producer waits for the worker to create a result, then accesses it.
+# By printing objectid(), we can see that both threads are referring to the same object,
+# illustrating Julia's rc mechanism for memory management.
+
 using Base.Threads
 
 shared_data = Dict{Symbol, Any}()
@@ -13,9 +18,7 @@ function producer()
         end
     end
 
-    println("thread 1 (producer): received result:")
-    println(shared_data[:result])
-    println("thread 1 sees object id: ", objectid(shared_data[:result]))
+    println("thread 1 (producer): received result -> $(shared_data[:result]) with object id: $(objectid(shared_data[:result]))")
 end
 
 function worker()
@@ -23,14 +26,12 @@ function worker()
     sleep(1) 
     result = [i^2 for i in 1:5]
 
-    println("thread 2 created result with object id: ", objectid(result))
+    println("thread 2 created result -> $result with object id: $(objectid(result))")
 
     lock(cond) do
         shared_data[:result] = result
         notify(cond)  
     end
-
-    println("thread 2 (worker): stored the result.")
 end
 
 @threads for i in 1:2

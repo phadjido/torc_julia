@@ -1,3 +1,6 @@
+# simple example of assigning tasks to worker threads using @spawn
+# explicit blocking exec via fetch
+
 using Base.Threads
 
 const tasks = [Dict(:id => i, :status => "pending", :result => nothing) for i in 1:10]
