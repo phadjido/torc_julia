@@ -1,4 +1,5 @@
 import torcpy as torc
+from time import perf_counter as time_  
 
 
 def fib(n):
@@ -18,15 +19,18 @@ def fib(n):
             task2 = torc.submit(fib, n_2)
             torc.wait()
             result = task1.result() + task2.result()
+    
+    
 
     return result
 
 
 def main():
-    n = 35
+    n = 40
+    t1 = time_()
     result = fib(n)
-
-    print("fib({}) = {}".format(n, result))
+    print(f"total time for fib({n}) = {time_() - t1:.4f} sec")
+    print(f"fib({n}) = {result}")
 
 
 if __name__ == "__main__":

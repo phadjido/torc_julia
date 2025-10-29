@@ -1,7 +1,8 @@
 include("../torc/src/torc.jl")
 import .torc as torcjulia
 
-function fib(n::Int)
+function fib(n::UInt64)
+    
     if n == 0
         result = 0
     elseif n == 1
@@ -20,13 +21,18 @@ function fib(n::Int)
             result = torcjulia.result(task1) + torcjulia.result(task2)
         end
     end
+
+    
     return result
 end
 
-function main()
-    n = 35
+function main() 
+    n = UInt64(40)
+    start_time = time_ns() * 1e-9
     result = fib(n)
-    println("fib($n) = $result")
+    end_time = time_ns() * 1e-9
+    println("Result {fib($n)}: $result")
+    println("Total time {fib($n)}: $(round(end_time - start_time, digits = 5)) seconds")
 end
 
 torcjulia.start(main)
