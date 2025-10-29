@@ -1,10 +1,10 @@
 include("./src/torc.jl")
-import .torc as torcjulia
+import .torcjulia
 
 function work(x)
     sleep(0.05) 
     y = x^2
-    println("work inp=$(x), out=$(y) ... on node $(torc.node_id()) worker $(torc.worker_id()) thread $(Threads.threadid())")
+    println("work inp=$(x), out=$(y) ... on node $(torcjulia.node_id()) worker $(torcjulia.worker_id()) thread $(Threads.threadid())")
     return y
 end
 
@@ -24,4 +24,5 @@ function main()
 
 end
 
+# torcjulia.set_logger_level(Logging.Warn)
 torcjulia.start(main)

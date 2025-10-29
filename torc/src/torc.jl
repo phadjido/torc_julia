@@ -1,8 +1,8 @@
-module torc
+module torcjulia
 
 include("runtime.jl")
-import .runtime: submit, result, input, torc_wait, torc_finalize, init, launch, ctx, _torc_tls_get_id, TORC_NUM_WORKERS
-export submit, result, input, torc_wait, start
+import .runtime: submit, result, input, torc_wait, torc_finalize, init, launch, ctx, _torc_tls_get_id, set_logger_level, TORC_NUM_WORKERS
+export submit, result, input, torc_wait, start, set_logger_level
 
 
 const node_id = () -> runtime.ctx.rank
@@ -18,7 +18,7 @@ disable_stealing() = (runtime.TORC_STEALING_ENABLED = false)
 function start(func)
     init()
     launch(func) 
-    torc_finalize()           
+    torc_finalize()        
 end
 
 end

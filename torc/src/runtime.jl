@@ -32,12 +32,14 @@ struct MPIContext
 end
 
 if HAS_MPI
-    @debug "MPI module successfully imported"
+    @debug "MPI module was successfully imported"
     MPI.Init_thread(MPI.THREAD_MULTIPLE)
     const ctx = MPIContext(MPI.COMM_WORLD, MPI.Comm_rank(MPI.COMM_WORLD), MPI.Comm_size(MPI.COMM_WORLD))
 else
-    @warn "MPI could not be imported, loading dummy MPI module."
-    MPI = dummyMPI
+    # if MPI is not available, we fall back to a dummy (custom) MPI implementation.
+    # this dummy provides the same interface (rank, size, barrier, etc.) but does not perform any inter-process communication 
+    # it just allows the code to run in a single-node/process environment
+    @warn "MPI module could not be imported, loading dummy MPI module."
     const ctx = MPIContext(dummyMPI.COMM_WORLD, dummyMPI.Comm_rank(dummyMPI.COMM_WORLD), dummyMPI.Comm_size(dummyMPI.COMM_WORLD))
 end
 
@@ -109,6 +111,17 @@ const node_created_tasks = ConcurrentQueue{TorcTask}()
 function init()
     if ctx.rank == 0
 
+        provided = MPI_mod.Query_thread()
+        
+
+        @warn "MPI.Query_thread returns $(parse(Int, match(r"\d+", string(provided)).match))"
+
+        if provided < MPI_mod.THREAD_MULTIPLE
+            @warn "Warning: MPI.Query_thread returns $provided < $(MPI_mod.THREAD_MULTIPLE)"
+        else
+            @warn "Info: MPI.Query_thread returns MPI.THREAD_MULTIPLE"
+        end
+
         main_task = Dict{Symbol, Any}(
             :deps   => Threads.Atomic{UInt64}(0),
             :parent => UInt64(0),
@@ -142,6 +155,8 @@ function launch(func::Function)
         roles[i] = () -> (worker(i))
     end
 
+    ctx.rank != 0 || println(Crayon(foreground = :green)("TORCJULIA: main starts"))
+
     MPI_mod.Barrier(ctx.comm)
     # VERY IMPORTANT: there is an implicit barrier at the end of the @threads block.
     # That’s why, unlike the Python version, we also call finalize() here on the main thread of the master node.
@@ -154,7 +169,8 @@ end
 function submit(func, args...; qid = -1, callback = nothing, async_callback = true, counted = true, kwargs...)
     # qid (when given by the user) corresponds to the ID of the MPI process that holds the desired queue
     if qid >= ctx.num_procs
-        throw(DomainError(qid, "qid must be less than $(ctx.num_procs) (the total number of MPI processes)"))
+        @error "submit: invalid qid value ($qid)" "qid must be less than $(ctx.num_procs) (the total number of MPI processes)"
+        throw(ArgumentError("submit: invalid qid value ($qid)"))
     end
 
     if isnothing(qid)
@@ -344,7 +360,7 @@ function server_thread()
             end
 
             _ => begin
-                println("Unknown task type: ", task[:type]) # TODO: add logger
+                @warn "Unknown task type: $(task[:type])"
             end
         end
     end
@@ -517,7 +533,8 @@ function _finalize()
 end
 
 function _torc_stats()
-    println(Crayon(foreground = :green)("TORCJULIA: node[$(ctx.rank)]: created=$(Threads.atomic_xchg!(torc_created, UInt64(0))), executed=$(Threads.atomic_xchg!(torc_executed, UInt64(0)))"))
+    println(Crayon(foreground = :green)("TORCJULIA: node[$(ctx.rank)]: created=$(Threads.atomic_xchg!(torc_created, UInt64(0))),\
+            executed=$(Threads.atomic_xchg!(torc_executed, UInt64(0)))"))
     flush(stdout)
 end
     
