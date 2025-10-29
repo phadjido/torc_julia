@@ -7,7 +7,7 @@ struct COMM
 end
 
 const THREAD_MULTIPLE = 3
-const COMM_WORLD = COMM(0,1)
+const COMM_WORLD = COMM(0, 1)
 
 Barrier(::COMM) = nothing
 Comm_rank(c::COMM) = c.rank

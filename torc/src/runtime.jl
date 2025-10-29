@@ -535,5 +535,14 @@ function _torc_stats()
             executed=$(Threads.atomic_xchg!(torc_executed, UInt64(0)))"))
     flush(stdout)
 end
+
+function spmd(task, args...; counted = true, return_completed = true,  kwargs...)
+    # compared to the Python SPMD version, keyword arguments are also supported here (see test4.jl)
+    for node in 0:ctx.num_procs - 1
+        submit(task, args...; qid = node, counted = counted, kwargs...)
+    end
+
+    torc_wait(return_completed = return_completed)
+end
     
 end

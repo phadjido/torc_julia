@@ -35,7 +35,7 @@ function Logging.handle_message(l::TorcLogger, level, msg, _m, g, id, file, line
     println(CYAN*t*RESET, " ", h, " ", color_message(level, msg))
 end
 
-function init_logger(mod::Module, min_level::LogLevel)
+function init_logger(min_level::LogLevel)
     name = join(split(string(@__MODULE__), ".")[2:3], ".") |> lowercase
     global_logger(TorcLogger(name, min_level))
 end
