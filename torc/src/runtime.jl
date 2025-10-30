@@ -379,14 +379,14 @@ function map(func, iterable; chunksize = 1, args = (), kwargs...)
     task = x -> func(x, args...; kwargs...)
 
     if chunksize == 1
-        tasks = [submit(task, x) for x in items]
+        futures = [submit(task, x) for x in items]
     else
         chunks = [items[i:min(i + chunksize - 1, end)] for i in 1:chunksize:length(items)]
-        tasks = [submit(ch -> [task(x) for x in ch], ch) for ch in chunks]
+        futures = [submit(ch -> [task(x) for x in ch], ch) for ch in chunks]
     end
 
     torc_wait()
-    results = [result(t) for t in tasks]
+    results = [result(t) for t in futures]
 
     chunksize == 1 ? results : [item for chunk in results for item in chunk]
 end
@@ -401,15 +401,87 @@ function starmap(func, iterable; chunksize = 1, args = (), kwargs...)
     task = x -> func(x..., args...; kwargs...)  
 
     if chunksize == 1
-        tasks = [submit(task, x) for x in items]
+        futures = [submit(task, x) for x in items]
     else
-        chunks = [items[i:min(i + chunksize - 1, end)] for i in 1:chunksize:length(items)]
-        tasks = [submit(ch -> [task(x) for x in ch], ch) for ch in chunks]
+        futures = [items[i:min(i + chunksize - 1, end)] for i in 1:chunksize:length(items)]
+        futures = [submit(ch -> [task(x) for x in ch], ch) for ch in chunks]
     end
 
     torc_wait()
-    results = [result(t) for t in tasks]
+    results = [result(t) for t in futures]
     chunksize == 1 ? results : [item for chunk in results for item in chunk]
+end
+
+function reduce(func, iterable; chunksize = nothing, direction = :row, args = (), kwargs...)
+    # performs associative reductions. supports 1D reductions on vectors or matrices (row-wise or column-wise)
+    # (producing scalars or vectors) (see test7.jl) -> TODO: 2D reduction 
+    data = collect(iterable)
+    is1d = isa(data, AbstractVector)
+    idxs = is1d ? eachindex(data) : axes(data, 1)
+    n = length(idxs)
+
+    chunksize = isnothing(chunksize) ? cld(n, ctx.num_procs * TORC_NUM_WORKERS) : chunksize
+
+    function _local_reduce(chunk)
+        if is1d
+            if length(chunk) == 1
+                return chunk[first(eachindex(chunk))]
+            else
+                return Base.reduce((x, y) -> func.(x, y, args...; kwargs...), chunk)
+            end
+        else
+            if direction == :column
+                acc = copy(chunk[1, :])
+                for r in Iterators.drop(axes(chunk, 1), 1)
+                    acc .= func.(acc, chunk[r, :], args...; kwargs...)
+                end
+            else
+                acc = copy(chunk[:, 1])
+                for c in Iterators.drop(axes(chunk, 2), 1)
+                    acc .= func.(acc, chunk[:, c], args...; kwargs...)
+                end
+            end
+            return acc
+        end
+    end
+
+    function _reduce(items)
+        len_items = is1d ? length(items) : (direction == :column ? size(items, 1) : size(items, 2))
+        if len_items <= chunksize
+            if is1d
+                return len_items == 1 ? items[first(eachindex(items))] : _local_reduce(items)
+            else
+                if len_items == 1
+                    return direction == :column ? items[first(axes(items,1)), :] : items[:, first(axes(items,2))]
+                else
+                    return _local_reduce(items)
+                end
+            end
+        end
+
+        chunks = if is1d
+            [@view items[i:min(i+chunksize-1, last(eachindex(items)))] for i in first(eachindex(items)):chunksize:last(eachindex(items))]
+        else
+            if direction == :column
+                [@view items[i:min(i+chunksize-1, last(axes(items,1))), :] for i in first(axes(items,1)):chunksize:last(axes(items,1))]
+            else
+                [@view items[:, i:min(i+chunksize-1, last(axes(items,2)))] for i in first(axes(items,2)):chunksize:last(axes(items,2))]
+            end
+        end
+
+        futures = [submit(_local_reduce, ch) for ch in chunks]
+        torc_wait()
+        
+        partials = [result(f) for f in futures]
+
+        if all(x -> x isa AbstractVector, partials)
+            partials = direction == :column ? vcat(reshape.(partials, 1, :)...) : hcat(reshape.(partials, :, 1)...)
+        end
+
+        return _reduce(partials)
+    end
+
+    return _reduce(data)
 end
 
 function exec_task_callback(task)
