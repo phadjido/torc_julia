@@ -392,8 +392,13 @@ function map(func, iterable; chunksize = 1, args = (), kwargs...)
 end
 
 function starmap(func, iterable; chunksize = 1, args = (), kwargs...)
+    # parallel equivalent of Python's built-in starmap
+    # similar to map, but each element of the iterable is itself an iterable 
+    # whose elements are unpacked as args to the function.
+    # data = [(1,2), (3,4)]: starmap(func, data) -> [func(1,2), func(3,4)]
+    # + supports extra positional and keyword arguments
     items = collect(iterable)
-    task = x -> func(x...; kwargs..., args...)  
+    task = x -> func(x..., args...; kwargs...)  
 
     if chunksize == 1
         tasks = [submit(task, x) for x in items]
