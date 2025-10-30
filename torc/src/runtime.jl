@@ -391,6 +391,22 @@ function map(func, iterable; chunksize = 1, args = (), kwargs...)
     chunksize == 1 ? results : [item for chunk in results for item in chunk]
 end
 
+function starmap(func, iterable; chunksize = 1, args = (), kwargs...)
+    items = collect(iterable)
+    task = x -> func(x...; kwargs..., args...)  
+
+    if chunksize == 1
+        tasks = [submit(task, x) for x in items]
+    else
+        chunks = [items[i:min(i + chunksize - 1, end)] for i in 1:chunksize:length(items)]
+        tasks = [submit(ch -> [task(x) for x in ch], ch) for ch in chunks]
+    end
+
+    torc_wait()
+    results = [result(t) for t in tasks]
+    chunksize == 1 ? results : [item for chunk in results for item in chunk]
+end
+
 function exec_task_callback(task)
     cb_task = task[:cbtask]
     cb_task[:args] = unsafe_pointer_to_objref(Ptr{UInt64}(task[:myfuture]))
