@@ -369,6 +369,28 @@ function server_thread()
     end
 end
 
+function map(func, iterable; chunksize = 1, args = (), kwargs...)
+    # parallel equivalent of Python's built-in map (it supports only one iterable argument though: for multiple iterables -> starmap()).
+    # compared to the corresponding torcpy version (see test5.jl):
+    # 1. supports additional positional arguments beyond the elements of the iterable 
+    # 2. supports keyword arguments
+
+    items = collect(iterable)
+    task = x -> func(x, args...; kwargs...)
+
+    if chunksize == 1
+        tasks = [submit(task, x) for x in items]
+    else
+        chunks = [items[i:min(i + chunksize - 1, end)] for i in 1:chunksize:length(items)]
+        tasks = [submit(ch -> [task(x) for x in ch], ch) for ch in chunks]
+    end
+
+    torc_wait()
+    results = [result(t) for t in tasks]
+
+    chunksize == 1 ? results : [item for chunk in results for item in chunk]
+end
+
 function exec_task_callback(task)
     cb_task = task[:cbtask]
     cb_task[:args] = unsafe_pointer_to_objref(Ptr{UInt64}(task[:myfuture]))
@@ -536,10 +558,10 @@ function _torc_stats()
     flush(stdout)
 end
 
-function spmd(task, args...; counted = true, return_completed = true,  kwargs...)
+function spmd(func, args...; counted = true, return_completed = true,  kwargs...)
     # compared to the Python SPMD version, keyword arguments are also supported here (see test4.jl)
     for node in 0:ctx.num_procs - 1
-        submit(task, args...; qid = node, counted = counted, kwargs...)
+        submit(func, args...; qid = node, counted = counted, kwargs...)
     end
 
     torc_wait(return_completed = return_completed)

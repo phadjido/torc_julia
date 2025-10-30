@@ -1,8 +1,9 @@
 module torcjulia
 
 include("runtime.jl")
-import .runtime: submit, result, input, torc_wait, torc_finalize, init, launch, spmd, ctx, _torc_tls_get_id, set_logger_level, TORC_NUM_WORKERS
-export submit, result, input, torc_wait, start, set_logger_level, spmd
+import .runtime: submit, result, input, torc_wait, torc_finalize, init, launch, spmd, map, 
+                 ctx, _torc_tls_get_id, set_logger_level, TORC_NUM_WORKERS
+export submit, result, input, torc_wait, start, set_logger_level, spmd, map
 
 const node_id = () -> runtime.ctx.rank
 const num_nodes = () -> runtime.ctx.num_procs
