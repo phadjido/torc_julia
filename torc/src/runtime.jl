@@ -539,7 +539,7 @@ function _remote_workers_sync()
     
     flag = false
     while !flag
-        flag = MPI.Test(req)
+        flag = MPI_mod.Test(req)
         flag || sleep(TORC_WORKER_YIELDTIME)  
     end
 end
