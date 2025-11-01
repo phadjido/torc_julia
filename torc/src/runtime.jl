@@ -113,7 +113,6 @@ function init()
 
         provided = MPI_mod.Query_thread()
         
-
         @warn "MPI.Query_thread returns $(parse(Int, match(r"\d+", string(provided)).match))"
 
         if provided < MPI_mod.THREAD_MULTIPLE
@@ -162,14 +161,6 @@ function launch(func::Function)
     Threads.@threads :static for i in 1:num_workers
         roles[i]()
     end 
-
-    # MPI_mod.Barrier(ctx.comm)
-    remote_workers_barrier = MPI_mod.Ibarrier(ctx.comm)
-    flag = false
-     while !flag
-        flag = MPI.Test(remote_workers_barrier)
-        flag || sleep(TORC_WORKER_YIELDTIME)
-    end
 
     _remote_workers_sync()
     ctx.rank == 0 && _terminate_server_threads()

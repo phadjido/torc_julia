@@ -16,6 +16,12 @@ function main()
         return
     end
 
+    local_workers = torcjulia.num_local_workers()
+    if local_workers > 1
+        println("This examples should use one worker thread per MPI process. Exiting...")
+        return 
+    end
+    
     ntasks = 20
     torcjulia.enable_stealing()
 
