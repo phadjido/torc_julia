@@ -618,20 +618,21 @@ function spmd(func, args...; counted = true, return_completed = true,  kwargs...
     torc_wait(return_completed = return_completed)
 end
 
-function map(func, iterable; chunksize = 1, args = (), kwargs...)
-    # parallel equivalent of Python's built-in map (it supports only one iterable argument though: for multiple iterables -> starmap()).
+function map(func, iterables...; chunksize = 1, args = (), kwargs...)
+    # parallel equivalent of Python's built-in map.
     # compared to the corresponding torcpy version (see test5.jl):
     # 1. supports additional positional arguments beyond the elements of the iterable 
     # 2. supports keyword arguments
 
-    items = isa(iterable, AbstractArray) ? iterable : collect(iterable)
+    items = collect(zip(iterables...))
     n = length(items)
-    @inline view_chunk(i, cs) = @view items[i:min(i+cs-1, n)]
+
+    @inline view_chunk(i, cs) = @view items[i:min(i+cs-1, n)] # lazy approach 
     
     futures = if chunksize == 1
-        [submit(x -> func(x, args...; kwargs...), x) for x in items]
+        [submit(x -> func(x..., args...; kwargs...), x) for x in items]
     else
-        [submit(ch -> [func(x, args...; kwargs...) for x in ch], view_chunk(i, chunksize))
+        [submit(ch -> [func(x..., args...; kwargs...) for x in ch], view_chunk(i, chunksize))
             for i in 1:chunksize:n]
     end
     
@@ -724,6 +725,10 @@ end
 function _disable_stealing()
     TORC_STEALING_ENABLED[] = false
     foreach(node -> MPI_mod.send(Dict(:type => "disable_stealing"), ctx.comm; dest = node, tag = TORC_SERVER_TAG), 1:(ctx.num_procs - 1))
+end
+
+function gettime()
+    time()
 end
 
     
