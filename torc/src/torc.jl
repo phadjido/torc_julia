@@ -13,7 +13,7 @@ const worker_local_id = () -> runtime._torc_tls_get_id()
 const worker_id = () -> runtime.ctx.rank * runtime.TORC_NUM_WORKERS + runtime._torc_tls_get_id()
 
 enable_stealing() = (runtime._enable_stealing())
-# disable_stealing() = (runtime._disable_stealing())
+disable_stealing() = (runtime._disable_stealing())
 
 function start(func)
     init()

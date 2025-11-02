@@ -5,7 +5,6 @@ function work(x)
     sleep(0.3)
     y = x * x
     println("taskfun inp = $x, out = $y ...on node $(torcjulia.node_id())")
-    flush(stdout)
     y
 end
 
@@ -33,7 +32,22 @@ function main()
 
     torcjulia.torc_wait()
     end_time = time()
-    # torcjulia.disable_stealing()
+    torcjulia.disable_stealing()
+
+    for task in tasks
+        println("Received: $(torcjulia.input(task))^2=$(torcjulia.result(task))")
+    end
+
+    println("Elapsed time = $(round(end_time - start_time, digits = 5)) seconds")
+
+    start_time = time()
+    tasks = []
+    for i in 1:ntasks
+        push!(tasks, torcjulia.submit(work, i, qid = 1))
+    end
+
+    torcjulia.torc_wait()
+    end_time = time()
 
     for task in tasks
         println("Received: $(torcjulia.input(task))^2=$(torcjulia.result(task))")

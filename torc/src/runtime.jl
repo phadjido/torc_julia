@@ -405,6 +405,16 @@ function server_thread()
                 
             end
 
+            "enable_stealing" => begin
+                TORC_STEALING_ENABLED[] = true
+
+            end
+
+            "disable_stealing" => begin
+                TORC_STEALING_ENABLED[] = false
+
+            end
+
             _ => begin
                 @warn "Unknown task type: $(task[:type])"
             end
@@ -696,16 +706,25 @@ function reduce(func, iterable; chunksize = nothing, direction = :row, args = ()
     end
 end
 
-function _enable_stealing()
-    # TODO: Probably buggy -> will change: the main thread of MPI process with rank 0
-    # will send a message to the server thread of all other processes to update their (global) variable,
-    # and also update its own (global) variable
+function _enable_stealing_()
+    # WARNING: deprecated (buggy)
     spmd(() -> (TORC_STEALING_ENABLED[] = true), counted = false)
 end
 
-function _disable_stealing()
-    # TODO
-    nothing
+function _disable_stealing_()
+     # WARNING: deprecated (buggy)
+    spmd(() -> (TORC_STEALING_ENABLED[] = false), counted = false)
 end
+
+function _enable_stealing()
+    TORC_STEALING_ENABLED[] = true
+    foreach(node -> MPI_mod.send(Dict(:type => "enable_stealing"), ctx.comm; dest = node, tag = TORC_SERVER_TAG), 1:(ctx.num_procs - 1))
+end
+
+function _disable_stealing()
+    TORC_STEALING_ENABLED[] = false
+    foreach(node -> MPI_mod.send(Dict(:type => "disable_stealing"), ctx.comm; dest = node, tag = TORC_SERVER_TAG), 1:(ctx.num_procs - 1))
+end
+
     
 end

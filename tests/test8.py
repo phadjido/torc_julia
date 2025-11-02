@@ -14,7 +14,7 @@ import torcpy as torc
 
 
 def work(x):
-    time.sleep(0.1)
+    time.sleep(0.3)
     y = x*x
     print("taskfun inp={}, out={} ...on node {:d}".format(x, y, torc.node_id()), flush=True)
     return y
@@ -35,7 +35,7 @@ def main():
         print("This examples should use one worker thread per MPI process. Exiting...")
         return
 
-    ntasks = 16
+    ntasks = 20
     sequence = range(1, ntasks + 1)
 
     t0 = torc.gettime()
@@ -51,6 +51,23 @@ def main():
     torc.wait()
     t1 = torc.gettime()
     torc.disable_stealing()
+
+    for task in t_all:
+        print("Received: {}^2={}".format(task.input(), task.result()))
+
+    print("Elapsed time={:.2f} s".format(t1 - t0))
+
+    t0 = torc.gettime()
+    t_all = []
+    for i in sequence:
+        try:
+            task = torc.submit(work, i, qid=1)
+            t_all.append(task)
+        except ValueError:
+            print("torc.submit: invalid argument")
+
+    torc.wait()
+    t1 = torc.gettime()
 
     for task in t_all:
         print("Received: {}^2={}".format(task.input(), task.result()))
