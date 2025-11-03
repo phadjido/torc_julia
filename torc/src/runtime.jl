@@ -472,7 +472,8 @@ function dequeue_steal()
             if !(task isa Dict) || !task[:forced_node]
                 return task
             else
-                enqueue(level, task)
+                # push back because this task is pinned to a specific node and must not be stolen; reinserting prevents it from being lost
+                enqueue(level, task) 
             end
         end
     end
@@ -732,49 +733,83 @@ function map_async(func, iterables...; chunksize = 1, args = (), callback = noth
 
 end
 
-function reduce(func, iterable; chunksize = nothing, direction = :row, args = (), kwargs...)
-    # performs associative reductions. supports 1D reductions on vectors or matrices (row-wise or column-wise)
-    # (producing scalars or vectors) (see test7.jl) -> TODO: 2D reduction 
+function reduce(func, iterable; chunksize = nothing, direction = :row, mode = "1d", args = (), kwargs...)
+    # performs associative reductions. supports 1D/2D (2D: supported only for matrices) reductions on vectors or matrices (row-wise or column-wise)
+    # (producing scalars or vectors) (see test7.jl)
     data = isa(iterable, AbstractArray) ? iterable : collect(iterable)
-    is1d, dim = isa(data, AbstractVector), isa(data, AbstractVector) ? length(data) : (direction == :column ? size(data,1) : size(data,2))
-    get_range = is1d ? ((i,j)->@view data[i:j]) : (direction == :column ? ((i,j)->@view data[i:j,:]) : ((i,j)->@view data[:,i:j]))
-    chunksize = something(chunksize, max(cld(dim, ctx.num_procs * TORC_NUM_WORKERS),1))
+    mode == "2d" && isa(data, AbstractVector) && throw(ArgumentError("2D reduction requires a matrix."))
 
-    @inline function local_reduce(chunk)
-        if is1d
-            inds = eachindex(chunk)
-            acc = chunk[first(inds)]
-            @inbounds for i in Iterators.drop(inds,1)
-                acc = func(acc, chunk[i], args...; kwargs...)
+    ndim = isa(data, AbstractVector) ? 1 : (direction === :column ? size(data, 1) : size(data, 2))
+    chunksize = something(chunksize, max(cld(ndim, ctx.num_procs * TORC_NUM_WORKERS), 1))
+
+    local_reduce(x) = begin
+        if x isa AbstractVector
+            acc = x[1]
+            @inbounds for i in 2:length(x)
+                acc = func(acc, x[i], args...; kwargs...)
             end
-            acc
+            return acc
         else
-            rows, cols = axes(chunk,1), axes(chunk,2)
-            acc = direction == :column ? (@view chunk[first(rows), :]) : (@view chunk[:, first(cols)])
-            outer = direction == :column ? rows : cols
-            @inbounds for idx in Iterators.drop(outer,1)
-                @inbounds @simd for j in eachindex(acc)
-                    direction == :column ? acc[j] = func(acc[j], chunk[idx,j], args...; kwargs...) : acc[j] = func(acc[j], chunk[j,idx], args...; kwargs...)
+            rows, cols = size(x)
+            if direction === :column
+                acc = [x[1, j] for j in 1:cols]
+                @inbounds for i in 2:rows, j in 1:cols
+                    acc[j] = func(acc[j], x[i, j], args...; kwargs...)
+                end
+            else
+                acc = [x[i, 1] for i in 1:rows]
+                @inbounds for j in 2:cols, i in 1:rows
+                    acc[i] = func(acc[i], x[i, j], args...; kwargs...)
                 end
             end
-            acc
+            return acc
         end
     end
 
-    items = data
+    current = data
     while true
-        len_items = is1d ? length(items) : (direction == :column ? size(items,1) : size(items,2))
-        if len_items <= chunksize
-            return len_items==1 ? (is1d ? items[1] : (direction == :column ? items[1,:] : items[:,1])) : local_reduce(items)
+        len = isa(current, AbstractVector) ? length(current) :
+              (direction === :column ? size(current, 1) : size(current, 2))
+
+        if len ≤ chunksize
+            res = len == 1 ? (current isa AbstractVector ? current[1] :
+                               direction === :column ? current[1, :] : current[:, 1]) :
+                  local_reduce(current)
+            break
         end
 
-        futures = [submit(local_reduce,get_range(i,min(i+chunksize-1,len_items))) for i in 1:chunksize:len_items]
+        if current isa AbstractVector
+            @views chunks = [current[i:min(i+chunksize-1, len)] for i in 1:chunksize:len]
+        elseif direction === :column
+            @views chunks = [current[i:min(i+chunksize-1, len), :] for i in 1:chunksize:len]
+        else
+            @views chunks = [current[:, i:min(i+chunksize-1, len)] for i in 1:chunksize:len]
+        end
+
+        futures = submit.(local_reduce, chunks)
         torc_wait()
         partials = result.(futures)
 
-        items = all(x->x isa AbstractVector, partials) ? 
-            (direction == :column ? vcat((reshape.(partials,1,:))...) : hcat((reshape.(partials,:,1))...)) : partials
+        if all(p -> p isa AbstractVector, partials)
+            current = direction === :column ? vcat(reshape.(partials, 1, :)...) :
+                                             hcat(reshape.(partials, :, 1)...)
+        else
+            current = partials  
+        end
     end
+
+    # second step of 2d reduction > from vector to scalar
+    if mode == "2d"
+        while length(res) > chunksize
+            chunks = [@view res[i:min(i+chunksize-1, length(res))] for i in 1:chunksize:length(res)]
+            futures = submit.(local_reduce, chunks)
+            torc_wait()
+            res = result.(futures)
+        end
+        res = res isa AbstractVector ? (length(res) == 1 ? res[1] : local_reduce(res)) : res
+    end
+
+    return res
 end
 
 function _enable_stealing_()
