@@ -638,7 +638,7 @@ function spmd(func, args...; counted = true, return_completed = true,  kwargs...
         submit(func, args...; qid = node, counted = counted, kwargs...)
     end
 
-    torc_wait(return_completed = return_completed)
+    _waitall(return_completed)
 end
 
 function map(func, iterables...; chunksize = 1, args = (), kwargs...)
@@ -659,7 +659,7 @@ function map(func, iterables...; chunksize = 1, args = (), kwargs...)
             for i in 1:chunksize:n]
     end
     
-    torc_wait()
+    _waitall(false)
     results = [result(t) for t in futures]
     chunksize == 1 ? results : collect(Iterators.flatten(results))
 end
@@ -680,7 +680,7 @@ function starmap(func, iterable; chunksize = 1, args = (), kwargs...)
             for i in 1:chunksize:N]
     end
     
-    torc_wait()
+    _waitall(false)
     results = [result(t) for t in futures]
     chunksize == 1 ? results : collect(Iterators.flatten(results))
 end
@@ -787,7 +787,7 @@ function reduce(func, iterable; chunksize = nothing, direction = :row, mode = "1
         end
 
         futures = submit.(local_reduce, chunks)
-        torc_wait()
+        _waitall(false)
         partials = result.(futures)
 
         if all(p -> p isa AbstractVector, partials)
@@ -803,13 +803,20 @@ function reduce(func, iterable; chunksize = nothing, direction = :row, mode = "1
         while length(res) > chunksize
             chunks = [@view res[i:min(i+chunksize-1, length(res))] for i in 1:chunksize:length(res)]
             futures = submit.(local_reduce, chunks)
-            torc_wait()
+            _waitall(false)
             res = result.(futures)
         end
         res = res isa AbstractVector ? (length(res) == 1 ? res[1] : local_reduce(res)) : res
     end
 
     return res
+end
+
+function mapReduce(map_func, reduce_func, iterables...; chunksize = 1, args = (), kwargs...)
+    # 1 -> map
+    map_items = map(map_func, iterables...; chunksize = chunksize, args = args, kwargs...)
+    # 2 -> reduce
+    return reduce(reduce_func, map_items; chunksize = chunksize, args = args, kwargs...)
 end
 
 function _enable_stealing_()

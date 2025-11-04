@@ -1,9 +1,9 @@
 module torcjulia
 
 include("runtime.jl")
-import .runtime: submit, result, input, torc_wait, torc_finalize, init, launch, spmd, map, starmap, reduce, map_async, ready, get,
+import .runtime: submit, result, input, torc_wait, torc_finalize, init, launch, spmd, map, starmap, reduce, map_async, mapReduce, ready, get,
                  ctx, _torc_tls_get_id, set_logger_level, _enable_stealing, TORC_NUM_WORKERS
-export submit, result, input, torc_wait, start, set_logger_level, spmd, map, starmap, reduce, ready, get, map_async
+export submit, result, input, torc_wait, start, set_logger_level, spmd, map, starmap, reduce, ready, get, map_async, mapReduce
 
 const node_id = () -> runtime.ctx.rank
 const num_nodes = () -> runtime.ctx.num_procs
