@@ -53,7 +53,7 @@ const TORC_WORKER_YIELDTIME = (arg = tryparse(Float64, get(ENV, "TORC_WORKER_YIE
 const TORC_NUM_WORKERS, TORC_USE_SERVER = ctx.num_procs == 1 ? (Threads.nthreads(), false) : (Threads.nthreads() - 1, true)
 
 const torc_tls_id = fill(Int(-1), Threads.nthreads()) # maps the os-level thread IDs to the torc-assigned IDs
-const torc_tls_curr_task = [Ref{Dict{Symbol, Any}}() for _ in 1:Threads.nthreads()]
+const torc_tls_curr_task = [Ref{Dict{Symbol, Any}}() for _ in 1:TORC_NUM_WORKERS]
 
 const torc_queue = [ConcurrentQueue{Union{Dict{Symbol, Any}, Nothing}}() for _ in 1:(TORC_QUEUE_LEVELS)] 
 
@@ -172,9 +172,9 @@ function launch(func::Function)
     end
 
     _remote_workers_sync()
-    task = _torc_tls_get_curr_task(); task[:state] = completed::TaskState
     
-    ctx.rank == 0 && _terminate_server_threads()
+    
+    ctx.rank == 0 && (task = _torc_tls_get_curr_task(); task[:state] = completed::TaskState; _terminate_server_threads())
 
 end
 
@@ -641,22 +641,19 @@ function spmd(func, args...; counted = true, return_completed = true,  kwargs...
     _waitall(return_completed)
 end
 
-function map(func, iterables...; chunksize = 1, args = (), kwargs...)
+function torc_map(func, iterables...; chunksize = 1, args = (), kwargs...)
     # parallel equivalent of Python's built-in map.
     # compared to the corresponding torcpy version (see test5.jl):
     # 1. supports additional positional arguments beyond the elements of the iterable 
     # 2. supports keyword arguments
 
-    items = collect(zip(iterables...))
-    n = length(items)
-
-    @inline view_chunk(i, cs) = @view items[i:min(i+cs-1, n)] # lazy approach 
+    items = zip(iterables...)
     
     futures = if chunksize == 1
         [submit(x -> func(x..., args...; kwargs...), x) for x in items]
     else
-        [submit(ch -> [func(x..., args...; kwargs...) for x in ch], view_chunk(i, chunksize))
-            for i in 1:chunksize:n]
+        [submit(ch -> [func(x..., args...; kwargs...) for x in ch], ch)
+         for ch in Iterators.partition(items, chunksize)]
     end
     
     _waitall(false)
@@ -664,25 +661,25 @@ function map(func, iterables...; chunksize = 1, args = (), kwargs...)
     chunksize == 1 ? results : collect(Iterators.flatten(results))
 end
 
-function starmap(func, iterable; chunksize = 1, args = (), kwargs...)
+function torc_starmap(func, iterable; chunksize = 1, args = (), kwargs...)
     # parallel equivalent of Python's built-in starmap
     # similar to map, but each element of the iterable is itself an iterable 
     # whose elements are unpacked as args to the function.
     # data = [(1,2), (3,4)]: starmap(func, data) -> [func(1,2), func(3,4)]
     # + supports extra positional and keyword arguments
-   items = isa(iterable, AbstractArray) ? iterable : collect(iterable)
-    N = length(items)
-    @inline view_chunk(i, cs) = @view items[i:min(i+cs-1, N)]
-    futures = if chunksize == 1
-        [submit(x -> func(x..., args...; kwargs...), x) for x in items]
-    else
-        [submit(ch -> [func(x..., args...; kwargs...) for x in ch], view_chunk(i, chunksize))
-            for i in 1:chunksize:N]
-    end
+   items = iterable isa AbstractArray ? iterable : Base.Generator(x -> x, iterable)
     
+   if chunksize == 1
+        futures = [submit(x -> func(x..., args...; kwargs...), x) for x in items]
+        _waitall(false)
+        return [result(t) for t in futures]
+    end
+
+    futures = [submit(ch -> [func(x..., args...; kwargs...) for x in ch], ch)
+               for ch in Iterators.partition(items, chunksize)]
+
     _waitall(false)
-    results = [result(t) for t in futures]
-    chunksize == 1 ? results : collect(Iterators.flatten(results))
+    collect(Iterators.flatten(result(t) for t in futures))
 end
 
 mutable struct AsyncResult
@@ -704,36 +701,32 @@ function get(ar::AsyncResult)
     all(x -> isa(x, AbstractArray), results) ? collect(Iterators.flatten(results)) : results
 end
 
-function map_async(func, iterables...; chunksize = 1, args = (), callback = nothing, kwargs...)
-    items = collect(zip(iterables...))
-    n = length(items)
+function torc_map_async(func, iterables...; chunksize = 1, args = (), callback = nothing, kwargs...)
+    items = zip(iterables...) 
 
-    @inline view_chunk(i, cs) = @view items[i:min(i+cs-1, n)] # lazy approach 
-    
     futures = if chunksize == 1
         [submit(x -> func(x..., args...; kwargs...), x) for x in items]
     else
-        [submit(ch -> [func(x..., args...; kwargs...) for x in ch], view_chunk(i, chunksize))
-            for i in 1:chunksize:n]
-    end
-
-    function map_async_exec_cb(ref_task, tasks, cb)
-        _waitspec(tasks, false; ref_task = ref_task)
-        res = [result(t) for t in tasks]
-        res = all(x -> isa(x, AbstractArray), res) ? collect(Iterators.flatten(res)) : res
-        cb(res)
+        [submit(ch -> [func(x..., args...; kwargs...) for x in ch], ch)
+         for ch in Iterators.partition(items, chunksize)]
     end
 
     if !isnothing(callback)
+        function _exec_cb(ref_task, tasks, cb)
+            _waitspec(tasks, false; ref_task = ref_task)
+            res = [result(t) for t in tasks]
+            res = all(x -> isa(x, AbstractArray), res) ? collect(Iterators.flatten(res)) : res
+            cb(res)
+        end
         ref_task = _torc_tls_get_curr_task()[:mytask]; _node = ctx.rank
-        submit(map_async_exec_cb, ref_task, futures, callback, qid =_node, forced_node = true)
+        submit(_exec_cb, ref_task, futures, callback, qid =_node, forced_node = true)
     end
-    
+
     AsyncResult(futures)
 
 end
 
-function reduce(func, iterable; chunksize = nothing, direction = :row, mode = "1d", args = (), kwargs...)
+function torc_reduce(func, iterable; chunksize = nothing, direction = :row, mode = "1d", args = (), kwargs...)
     # performs associative reductions. supports 1D/2D (2D: supported only for matrices) reductions on vectors or matrices (row-wise or column-wise)
     # (producing scalars or vectors) (see test7.jl)
     data = isa(iterable, AbstractArray) ? iterable : collect(iterable)
@@ -812,11 +805,31 @@ function reduce(func, iterable; chunksize = nothing, direction = :row, mode = "1
     return res
 end
 
-function mapReduce(map_func, reduce_func, iterables...; chunksize = 1, args = (), kwargs...)
+function torc_mapReduce(map_func, reduce_func, iterables...; chunksize = 1, args = (), kwargs...)
     # 1 -> map
-    map_items = map(map_func, iterables...; chunksize = chunksize, args = args, kwargs...)
+    map_items = torc_map(map_func, iterables...; chunksize = chunksize, args = args, kwargs...)
     # 2 -> reduce
-    return reduce(reduce_func, map_items; chunksize = chunksize, args = args, kwargs...)
+    return torc_reduce(reduce_func, map_items; chunksize = chunksize, args = args, kwargs...)
+end
+
+function torc_filter(func, iterables...; chunksize = 1, args = (), kwargs...)
+    items = zip(iterables...)
+
+    futures = if chunksize == 1
+        [submit(x -> func(x..., args...; kwargs...) ? (x,) : (), x) for x in items]
+    else
+        chunks = Iterators.partition(items, chunksize)
+        [submit(ch -> begin
+            out = Tuple[]
+            for x in ch
+                func(x..., args...; kwargs...) && push!(out, x)
+            end
+            out
+        end, ch) for ch in chunks]
+    end
+
+    _waitall(false)
+    collect(Iterators.flatten(result(t) for t in futures))
 end
 
 function _enable_stealing_()
