@@ -689,7 +689,7 @@ function _torc_stats()
     (pending_sum, pending_cnt), (exec_sum, exec_cnt) = _agg_time_stats(node_tasks_pending_time, node_tasks_execution_time)
 
     _local = Float64[pending_sum, pending_cnt, exec_sum, exec_cnt]
-    _global = MPI.Reduce(_local, +, 0, ctx.comm)
+    _global = ctx.num_procs > 1 ? MPI.Reduce(_local, +, 0, ctx.comm) : _local
 
     println(Crayon(foreground = :green)(
         @sprintf("TORCJULIA: node[%d]: created=%d, executed=%d, stole=%d, stolen=%d, steal_attempts=%d, max_queue_depth=%d",
@@ -942,6 +942,23 @@ function torc_filter(func, iterables...; chunksize = 1, args = (), kwargs...)
 
     _waitall(false)
     collect(Iterators.flatten(result(t) for t in futures))
+end
+
+function torc_mapPairs(func, xs, ys; chunksize=1, args=(), kwargs...)
+    nx, ny = length(xs), length(ys)
+    results = Array{Any}(undef, nx, ny)
+    
+    idx_pairs = Iterators.product(1:nx, 1:ny)
+    chunks = chunksize == 1 ? [(i,) for i in idx_pairs] : Iterators.partition(idx_pairs, chunksize)
+
+    futures = [submit(ch -> [func(xs[i], ys[j], args...; kwargs...) for (i,j) in ch], ch) for ch in chunks]
+    _waitall(false)
+
+    for (val, (i,j)) in zip(Iterators.flatten(result.(futures)), idx_pairs)
+        results[i,j] = val
+    end
+
+    results
 end
 
 function _enable_stealing_()
