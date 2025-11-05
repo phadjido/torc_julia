@@ -15,10 +15,10 @@ const worker_id = () -> runtime.ctx.rank * runtime.TORC_NUM_WORKERS + runtime._t
 enable_stealing() = (runtime._enable_stealing())
 disable_stealing() = (runtime._disable_stealing())
 
-function start(func)
+function start(func; MPI_finalize = true)
     init()
     launch(func) 
-    torc_finalize()        
+    torc_finalize(MPI_finalize)        
 end
 
 end

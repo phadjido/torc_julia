@@ -36,7 +36,8 @@ end
 if HAS_MPI
     @debug "MPI module was successfully imported"
     MPI.Init_thread(MPI.THREAD_MULTIPLE)
-    const ctx = MPIContext(MPI.COMM_WORLD, MPI.Comm_rank(MPI.COMM_WORLD), MPI.Comm_size(MPI.COMM_WORLD))
+    const TORC_COMM = MPI.Comm_dup(MPI.COMM_WORLD)
+    const ctx = MPIContext(TORC_COMM, MPI.Comm_rank(TORC_COMM), MPI.Comm_size(TORC_COMM))
 else
     # if MPI is not available, we fall back to a dummy (custom) MPI implementation.
     # this dummy provides the same interface (rank, size, barrier, etc.) but does not perform any inter-process communication 
@@ -588,7 +589,7 @@ function _terminate_server_threads()
     foreach(node -> MPI_mod.send(Dict(:type => "exit"), ctx.comm; dest = node, tag = TORC_SERVER_TAG), 1:(ctx.num_procs - 1))
 end
 
-function torc_finalize()
+function torc_finalize(MPI_finalize)
     if TORC_USE_SERVER
         lock(server_thread_lock) do
             while !server_thread_completion[]
@@ -598,9 +599,11 @@ function torc_finalize()
     end
     
     _torc_stats()
+
+    Threads.atomic_xchg!(server_thread_completion, false)
     
     MPI_mod.Barrier(ctx.comm)
-    MPI_mod.Finalize()
+    MPI_finalize ? MPI_mod.Finalize() : nothing
 end
 
 function _finalize()
