@@ -171,7 +171,7 @@ function launch(func::Function)
         roles[i] = () -> (worker(i))
     end
 
-    ctx.rank != 0 || println(Crayon(foreground = :green)("TORCJULIA: main starts"))
+    ctx.rank != 0 || println(Crayon(foreground = :magenta)("TORCJULIA: main starts"))
 
     MPI_mod.Barrier(ctx.comm)
     # VERY IMPORTANT: there is an implicit barrier at the end of the @threads block.
@@ -704,7 +704,7 @@ function _torc_stats()
         avg_exec = total_exec_cnt == 0 ? 0.0 : total_exec_sum / total_exec_cnt / 1e9
 
        println(Crayon(foreground = :magenta)(
-        @sprintf("TORCJULIA: tasks:  average pending time=%.3f s, average execution time=%.3f s",
+        @sprintf("TORCJULIA [tasks]:  average pending time=%.3f s, average execution time=%.3f s",
                 avg_pending, avg_exec)
     ))
     end
@@ -811,17 +811,40 @@ function torc_map_async(func, iterables...; chunksize = 1, args = (), callback =
 
 end
 
-function torc_reduce(func, iterable; chunksize = nothing, direction = :row, mode = "1d", args = (), kwargs...)
+function torc_starmap_async(func, iterable; chunksize = 1, args = (), callback = nothing, kwargs...)
+    items = iterable isa AbstractArray ? iterable : Base.Generator(x -> x, iterable)
+
+    futures = if chunksize == 1
+        [submit(x -> func(x..., args...; kwargs...), x) for x in items]
+    else
+        [submit(ch -> [func(x..., args...; kwargs...) for x in ch], ch)
+         for ch in Iterators.partition(items, chunksize)]
+    end
+
+    if !isnothing(callback)
+        function _exec_cb(ref_task, tasks, cb)
+            _waitspec(tasks, false; ref_task = ref_task)
+            res = [result(t) for t in tasks]
+            res = all(x -> isa(x, AbstractArray), res) ? collect(Iterators.flatten(res)) : res
+            cb(res)
+        end
+        ref_task = _torc_tls_get_curr_task()[:mytask]; _node = ctx.rank
+        submit(_exec_cb, ref_task, futures, callback, qid =_node, forced_node = true)
+    end
+
+    AsyncResult(futures)
+
+end
+
+function torc_reduce(func, data; chunksize = nothing, direction = :row, mode = "1d", args = (), kwargs...)
     # performs associative reductions. supports 1D/2D (2D: supported only for matrices) reductions on vectors or matrices (row-wise or column-wise)
     # (producing scalars or vectors) (see test7.jl)
-    data = isa(iterable, AbstractArray) ? iterable : collect(iterable)
     mode == "2d" && isa(data, AbstractVector) && throw(ArgumentError("2D reduction requires a matrix."))
-
     ndim = isa(data, AbstractVector) ? 1 : (direction === :column ? size(data, 1) : size(data, 2))
     chunksize = something(chunksize, max(cld(ndim, ctx.num_procs * TORC_NUM_WORKERS), 1))
 
     local_reduce(x) = begin
-        if x isa AbstractVector
+        if isa(x, AbstractVector)
             acc = x[1]
             @inbounds for i in 2:length(x)
                 acc = func(acc, x[i], args...; kwargs...)
@@ -831,13 +854,17 @@ function torc_reduce(func, iterable; chunksize = nothing, direction = :row, mode
             rows, cols = size(x)
             if direction === :column
                 acc = [x[1, j] for j in 1:cols]
-                @inbounds for i in 2:rows, j in 1:cols
-                    acc[j] = func(acc[j], x[i, j], args...; kwargs...)
+                @inbounds for j in 1:cols
+                    @simd for i in 2:rows
+                        acc[j] = func(acc[j], x[i,j], args...; kwargs...)
+                    end
                 end
             else
                 acc = [x[i, 1] for i in 1:rows]
-                @inbounds for j in 2:cols, i in 1:rows
-                    acc[i] = func(acc[i], x[i, j], args...; kwargs...)
+                @inbounds for i in 1:rows
+                    @simd for j in 2:cols
+                        acc[i] = func(acc[i], x[i,j], args...; kwargs...)
+                    end
                 end
             end
             return acc
