@@ -16,6 +16,7 @@ using ThreadPinning
 using ConcurrentCollections
 
 using Match
+using Printf
 using Crayons
 
 const HAS_MPI = try
@@ -58,14 +59,20 @@ const torc_tls_curr_task = [Ref{Dict{Symbol, Any}}() for _ in 1:TORC_NUM_WORKERS
 
 const torc_queue = [ConcurrentQueue{Union{Dict{Symbol, Any}, Nothing}}() for _ in 1:(TORC_QUEUE_LEVELS)] 
 
-const torc_executed = Threads.Atomic{UInt64}(0)
+const torc_executed = Threads.Atomic{UInt64}(0) 
 const torc_created = Threads.Atomic{UInt64}(0)
+const torc_stolen = Ref{UInt64}(0) 
+const torc_stole = Threads.Atomic{UInt64}(0)
+const torc_steal_attempts = Threads.Atomic{UInt64}(0)
 const torc_last_qid = Ref{UInt64}(0) 
+const torc_max_queue_depth = Ref{UInt64}(0) 
+
 const server_thread_completion = Threads.Atomic{Bool}(false)
 
 const server_thread_lock = Threads.Condition()
 const completed_tasks_lock = Threads.SpinLock()
 const qid_update_lock = Threads.SpinLock()
+const max_queue_depth_lock = Threads.SpinLock()
 
 @inline function _torc_tls_get_id()
     torc_tls_id[Threads.threadid()]
@@ -116,6 +123,8 @@ end
 end
 
 const node_created_tasks = ConcurrentQueue{TorcTask}()
+const node_tasks_pending_time = ConcurrentQueue{UInt64}()
+const node_tasks_execution_time = ConcurrentQueue{UInt64}()
 
 function init()
     if ctx.rank == 0
@@ -193,6 +202,10 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback = tr
     task = create_task(func, callback, async_callback, counted, forced_node, args...; kwargs...)
     task[:mytask] = UInt64(pointer_from_objref(task))
 
+    lock(max_queue_depth_lock)
+    torc_max_queue_depth[] = max(torc_max_queue_depth[], task[:level])
+    unlock(max_queue_depth_lock) 
+
     # rr if the user didn't provide a specific node id
     if qid == -1
         lock(qid_update_lock) do
@@ -239,6 +252,7 @@ function create_task(f::Function, callback::Union{Function, Nothing}, async_call
         :level => min(parent[:level] + 1, TORC_QUEUE_LEVELS),
         :state => pending::TaskState,
         :forced_node => forced_node ? true : false,
+        :submit_t => time_ns(),
         :out => nothing,
         :args => args,
         :kwargs => kwargs,
@@ -273,9 +287,12 @@ function worker(torc_id)
         if isempty(task)
             if ctx.num_procs > 1 && TORC_STEALING_ENABLED[]
                 task = steal()
+                Threads.atomic_add!(torc_steal_attempts, UInt64(1))
                 if task[:type] == "nowork"
                     sleep(TORC_WORKER_YIELDTIME)
                     continue
+                else
+                    task[:counted] ? Threads.atomic_add!(torc_stole, UInt64(1)) : nothing
                 end
             else
                 sleep(TORC_WORKER_YIELDTIME)
@@ -284,6 +301,7 @@ function worker(torc_id)
         end
 
         ctx.num_procs > 1 ? sleep(TORC_TASK_YIELDTIME) : nothing
+        task[:start_t] = time_ns()
         work(task)
     end
 end
@@ -302,6 +320,7 @@ function work(task)
     # (see object_ex.jl toy example).
     task[:out] = y
     task[:counted] ? Threads.atomic_add!(torc_executed, UInt64(1)) : nothing
+    task[:end_t] = time_ns()
 
     handle_completed_task(task)
 end
@@ -313,9 +332,12 @@ function handle_completed_task(task)
         if is_stolen
             native_task = unsafe_pointer_to_objref(Ptr{UInt64}(task[:mytask]))
             native_task[:out] = task[:out]
+            native_task[:start_t] = task[:start_t]; native_task[:end_t] = task[:end_t]
             parent = unsafe_pointer_to_objref(Ptr{UInt64}(native_task[:parent]))
             Threads.atomic_sub!(parent[:deps], UInt64(1))  
             lock(completed_tasks_lock); push!(parent[:completed], native_task); unlock(completed_tasks_lock)
+
+            _capture_time_stats(native_task)
             
             !isnothing(native_task[:callback]) ? exec_task_callback(native_task) : nothing
 
@@ -325,6 +347,8 @@ function handle_completed_task(task)
             parent = unsafe_pointer_to_objref(Ptr{UInt64}(task[:parent])) 
             Threads.atomic_sub!(parent[:deps], UInt64(1))
             lock(completed_tasks_lock); push!(parent[:completed], task); unlock(completed_tasks_lock)
+
+            _capture_time_stats(task)
             
             !isnothing(task[:callback]) ? exec_task_callback(task) : nothing
 
@@ -337,7 +361,7 @@ function handle_completed_task(task)
         # type → label identifying the message
         # mytask → pointer to the original task dictionary
         # out → the result of the completed task
-        filter!(((k,_),) -> k in (:type, :mytask, :out), task)
+        filter!(((k,_),) -> k in (:type, :mytask, :out, :start_t, :end_t), task)
         
         MPI_mod.send(task, ctx.comm; dest = dest, tag = TORC_SERVER_TAG)
     end
@@ -404,9 +428,12 @@ function server_thread()
                 # phadjido performs deepcopy here (task[:mytask]) as well. I think it's unnecessary for the same reason as above
                 native_task = unsafe_pointer_to_objref(Ptr{UInt64}(task[:mytask]))
                 native_task[:out] = task[:out]; native_task[:state] = completed::TaskState
+                native_task[:start_t] = task[:start_t]; native_task[:end_t] = task[:end_t]
                 parent = unsafe_pointer_to_objref(Ptr{UInt64}(native_task[:parent]))
                 Threads.atomic_sub!(parent[:deps], UInt64(1))  
                 lock(completed_tasks_lock); push!(parent[:completed], native_task); unlock(completed_tasks_lock)
+
+                _capture_time_stats(native_task)
                 
                 !isnothing(native_task[:callback]) ? exec_task_callback(task) : nothing
 
@@ -418,7 +445,13 @@ function server_thread()
                 # to one of this node's workers. If we don't put it back, that worker will never
                 # get the signal and will block, causing a deadlock during 
                 t = isnothing(task) ? (enqueue(UInt64(1), nothing); Dict(:type => "nowork")) :
-                    (task[:type] = isempty(task) ? "nowork" : "stolen"; task)
+                begin
+                    task[:type] = isempty(task) ? "nowork" : "stolen"
+                    if task[:type] == "stolen" && task[:counted]
+                        torc_stolen[] += 1
+                    end
+                    task
+                end
 
                 MPI_mod.send(t, ctx.comm; dest = status.source, tag = TORC_STEAL_RESPONSE_TAG)
                 
@@ -490,10 +523,12 @@ function wait_tasks_scheduler_loop()
         if isempty(task)
             if ctx.num_procs > 1 && TORC_STEALING_ENABLED[]
                 task = steal()
+                Threads.atomic_add!(torc_steal_attempts, UInt64(1))
                 if task[:type] == "nowork"
                     sleep(TORC_WORKER_YIELDTIME)
                     break
                 end
+                task[:counted] ? Threads.atomic_add!(torc_stole, UInt64(1)) : nothing
             else
                 sleep(TORC_WORKER_YIELDTIME)
                 break
@@ -501,6 +536,7 @@ function wait_tasks_scheduler_loop()
         end
 
         ctx.num_procs > 1 ? sleep(TORC_TASK_YIELDTIME) : nothing
+        task[:start_t] = time_ns()
         work(task)
     end
 end
@@ -596,12 +632,11 @@ function torc_finalize(MPI_finalize)
                 wait(server_thread_lock)
             end
         end
+        Threads.atomic_xchg!(server_thread_completion, false)
     end
     
-    _torc_stats()
+    _torc_stats(); torc_stolen[] = 0
 
-    Threads.atomic_xchg!(server_thread_completion, false)
-    
     MPI_mod.Barrier(ctx.comm)
     MPI_finalize ? MPI_mod.Finalize() : nothing
 end
@@ -621,18 +656,65 @@ end
 function exec_task_callback(task)
     cb_task = task[:cbtask]
     cb_task[:args] = unsafe_pointer_to_objref(Ptr{UInt64}(task[:myfuture]))
+    cb_task[:submit_t] = time_ns()
 
     # if the callback is async, submit it to the queue for later execution, otherwise execute it immediately
     task[:async_callback] ? enqueue(cb_task[:level], cb_task) : begin
-        cb_task[:f](cb_task[:args])
+        cb_task[:start_t] = time_ns(); cb_task[:f](cb_task[:args]); cb_task[:end_t] = time_ns()
         task[:counted] ? Threads.atomic_add!(torc_executed, UInt64(1)) : nothing
+        _capture_time_stats(cb_task)
     end
 end
 
+function _agg_time_stats(pending_q, exec_q)
+    agg(q) = begin
+        _sum, _cnt = UInt64(0), UInt64(0)
+        while true
+            t = maybepopfirst!(q)
+            isnothing(t) && break
+            _sum += something(t) 
+            _cnt += 1 
+        end
+        return _sum, _cnt
+    end
+    return agg(pending_q), agg(exec_q) 
+end
+
 function _torc_stats()
-    println(Crayon(foreground = :green)("TORCJULIA: node[$(ctx.rank)]: created=$(Threads.atomic_xchg!(torc_created, UInt64(0))),\
-            executed=$(Threads.atomic_xchg!(torc_executed, UInt64(0)))"))
+    created = Threads.atomic_xchg!(torc_created, UInt64(0))
+    executed = Threads.atomic_xchg!(torc_executed, UInt64(0))
+    stole = Threads.atomic_xchg!(torc_stole, UInt64(0))
+    steal_attempts = Threads.atomic_xchg!(torc_steal_attempts, UInt64(0))
+
+    (pending_sum, pending_cnt), (exec_sum, exec_cnt) = _agg_time_stats(node_tasks_pending_time, node_tasks_execution_time)
+
+    _local = Float64[pending_sum, pending_cnt, exec_sum, exec_cnt]
+    _global = MPI.Reduce(_local, +, 0, ctx.comm)
+
+    println(Crayon(foreground = :green)(
+        @sprintf("TORCJULIA: node[%d]: created=%d, executed=%d, stole=%d, stolen=%d, steal_attempts=%d, max_queue_depth=%d",
+                    ctx.rank, created, executed, stole, torc_stolen[], steal_attempts, torc_max_queue_depth[])
+    ))
+
+    MPI_mod.Barrier(ctx.comm)
+
+    if ctx.rank == 0
+        total_pending_sum, total_pending_cnt, total_exec_sum, total_exec_cnt = _global
+        avg_pending = total_pending_cnt == 0 ? 0.0 : total_pending_sum / total_pending_cnt / 1e9
+        avg_exec = total_exec_cnt == 0 ? 0.0 : total_exec_sum / total_exec_cnt / 1e9
+
+       println(Crayon(foreground = :magenta)(
+        @sprintf("TORCJULIA: tasks:  average pending time=%.3f s, average execution time=%.3f s",
+                avg_pending, avg_exec)
+    ))
+    end
+
     flush(stdout)
+end
+
+function _capture_time_stats(task)
+    push!(node_tasks_pending_time, task[:start_t] - task[:submit_t])
+    push!(node_tasks_execution_time, task[:end_t] - task[:start_t])
 end
 
 function spmd(func, args...; counted = true, return_completed = true,  kwargs...)
