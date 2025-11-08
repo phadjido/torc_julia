@@ -14,6 +14,7 @@ import Base: get
 
 using ThreadPinning
 using ConcurrentCollections
+using InteractiveUtils
 
 using Match
 using Printf
@@ -28,17 +29,17 @@ end
 
 logger.init_logger(Logging.Debug)
 
-struct MPIContext
-    comm::Any
-    rank::UInt64
-    num_procs::UInt64
+struct MPIContext{T}
+    comm::T
+    rank::UInt
+    num_procs::UInt
 end
 
 if HAS_MPI
     @debug "MPI module was successfully imported"
     MPI.Init_thread(MPI.THREAD_MULTIPLE)
     const TORC_COMM = MPI.Comm_dup(MPI.COMM_WORLD)
-    const ctx = MPIContext(TORC_COMM, MPI.Comm_rank(TORC_COMM), MPI.Comm_size(TORC_COMM))
+    const ctx = MPIContext(TORC_COMM, UInt(MPI.Comm_rank(TORC_COMM)), UInt(MPI.Comm_size(TORC_COMM)))
 else
     # if MPI is not available, we fall back to a dummy (custom) MPI implementation.
     # this dummy provides the same interface (rank, size, barrier, etc.) but does not perform any inter-process communication 
@@ -49,7 +50,7 @@ end
 
 const MPI_mod = HAS_MPI ? MPI : dummyMPI
 
-TORC_STEALING_ENABLED = Ref(get(ENV, "TORC_STEALING", "False") == "True")
+const TORC_STEALING_ENABLED = Ref(get(ENV, "TORC_STEALING", "False") == "True")
 const TORC_SERVER_YIELDTIME = (arg = tryparse(Float64, get(ENV, "TORC_SERVER_YIELDTIME", "0.01"))) === nothing ? 0.01 : arg
 const TORC_WORKER_YIELDTIME = (arg = tryparse(Float64, get(ENV, "TORC_WORKER_YIELDTIME", "0.01"))) === nothing ? 0.01 : arg
 const TORC_NUM_WORKERS, TORC_USE_SERVER = ctx.num_procs == 1 ? (Threads.nthreads(), false) : (Threads.nthreads() - 1, true)
@@ -59,13 +60,13 @@ const torc_tls_curr_task = [Ref{Dict{Symbol, Any}}() for _ in 1:TORC_NUM_WORKERS
 
 const torc_queue = [ConcurrentQueue{Union{Dict{Symbol, Any}, Nothing}}() for _ in 1:(TORC_QUEUE_LEVELS)] 
 
-const torc_executed = Threads.Atomic{UInt64}(0) 
-const torc_created = Threads.Atomic{UInt64}(0)
-const torc_stolen = Ref{UInt64}(0) 
-const torc_stole = Threads.Atomic{UInt64}(0)
-const torc_steal_attempts = Threads.Atomic{UInt64}(0)
-const torc_last_qid = Threads.Atomic{UInt64}(0)
-const torc_max_queue_depth = Threads.Atomic{UInt64}(0)
+const torc_executed = Threads.Atomic{UInt}(0) 
+const torc_created = Threads.Atomic{UInt}(0)
+const torc_stolen = Ref{UInt}(0) 
+const torc_stole = Threads.Atomic{UInt}(0)
+const torc_steal_attempts = Threads.Atomic{UInt}(0)
+const torc_last_qid = Threads.Atomic{UInt}(0)
+const torc_max_queue_depth = Threads.Atomic{UInt}(0)
 
 # event and not condition to ensure that if notify is called before wait, the waiting task won't miss the notification
 # autoreset -> true, ensures that at most one task is released per notify,
@@ -124,8 +125,8 @@ end
 end
 
 const node_created_tasks = ConcurrentQueue{TorcTask}()
-const node_tasks_pending_time = ConcurrentQueue{UInt64}()
-const node_tasks_execution_time = ConcurrentQueue{UInt64}()
+const node_tasks_pending_time = ConcurrentQueue{UInt}()
+const node_tasks_execution_time = ConcurrentQueue{UInt}()
 
 function init()
     if ctx.rank == 0
@@ -141,9 +142,9 @@ function init()
         end
 
         main_task = Dict{Symbol, Any}(
-            :deps   => Threads.Atomic{UInt64}(0),
-            :parent => UInt64(0),
-            :level  => UInt64(0),
+            :deps   => Threads.Atomic{UInt}(0),
+            :parent => UInt(0),
+            :level  => UInt(0),
             :completed => Vector{Dict{Symbol, Any}}(),
             :state => running
         )   
@@ -198,21 +199,21 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback = tr
     end
 
     task = create_task(func, callback, async_callback, counted, forced_node, args...; kwargs...)
-    task[:mytask] = UInt64(pointer_from_objref(task))
+    task[:mytask] = UInt(pointer_from_objref(task))
 
     Threads.atomic_max!(torc_max_queue_depth, task[:level])
 
     # rr if the user didn't provide a specific node id
     if qid == -1
-        _qid = Threads.atomic_add!(torc_last_qid, UInt64(1)) % (ctx.num_procs * TORC_NUM_WORKERS)
-        qid = trunc(UInt64, _qid / TORC_NUM_WORKERS); task[:forced_node] = false
+        _qid = Threads.atomic_add!(torc_last_qid, UInt(1)) % (ctx.num_procs * TORC_NUM_WORKERS)
+        qid = trunc(UInt, _qid / TORC_NUM_WORKERS); task[:forced_node] = false
     end
     
     task[:cbtask] = !isnothing(callback) ? create_cb_task(callback, counted, task[:level]) : nothing
 
-    counted ? Threads.atomic_add!(torc_created, UInt64(1 + (!isnothing(callback) ? 1 : 0))) : nothing
+    counted ? Threads.atomic_add!(torc_created, UInt(1 + (!isnothing(callback) ? 1 : 0))) : nothing
 
-    task_f = TorcTask(task); task[:myfuture] = UInt64(pointer_from_objref(task_f))
+    task_f = TorcTask(task); task[:myfuture] = UInt(pointer_from_objref(task_f))
     push!(node_created_tasks, task_f)
 
     ctx.rank == qid ? enqueue(task[:level], task) : begin
@@ -225,17 +226,17 @@ end
 
 function create_task(f::Function, callback::Union{Function, Nothing}, async_callback::Bool, counted::Bool, forced_node::Bool, args...; kwargs...)
     parent = _torc_tls_get_curr_task()
-    Threads.atomic_add!(parent[:deps], UInt64(1)) 
+    Threads.atomic_add!(parent[:deps], UInt(1)) 
 
     Dict(
         :f => f,
         :callback => callback,
         :async_callback => async_callback,
         :counted => counted,
-        :deps => Threads.Atomic{UInt64}(0),
+        :deps => Threads.Atomic{UInt}(0),
         :completed => Vector{Dict{Symbol, Any}}(),
         :homenode => ctx.rank,
-        :parent => UInt64(pointer_from_objref(parent))  ,
+        :parent => UInt(pointer_from_objref(parent))  ,
         :level => min(parent[:level] + 1, TORC_QUEUE_LEVELS),
         :state => pending,
         :forced_node => forced_node ? true : false,
@@ -246,16 +247,16 @@ function create_task(f::Function, callback::Union{Function, Nothing}, async_call
     )
 end
 
-function create_cb_task(f::Function, counted::Bool, level::UInt64)
+function create_cb_task(f::Function, counted::Bool, level::UInt)
     parent = _torc_tls_get_curr_task()
-    Threads.atomic_add!(parent[:deps], UInt64(1)) 
+    Threads.atomic_add!(parent[:deps], UInt(1)) 
 
     Dict(
         :f => f,
         :counted => counted,
-        :deps => Threads.Atomic{UInt64}(0),
+        :deps => Threads.Atomic{UInt}(0),
         :homenode => ctx.rank,
-        :parent => UInt64(pointer_from_objref(parent)),
+        :parent => UInt(pointer_from_objref(parent)),
         :level => level,
         :state => pending,
         :forced_node => false,
@@ -274,12 +275,12 @@ function worker(torc_id)
         if isempty(task)
             if ctx.num_procs > 1 && TORC_STEALING_ENABLED[]
                 task = steal()
-                Threads.atomic_add!(torc_steal_attempts, UInt64(1))
+                Threads.atomic_add!(torc_steal_attempts, UInt(1))
                 if task[:type] == "nowork"
                     sleep(TORC_WORKER_YIELDTIME)
                     continue
                 else
-                    task[:counted] ? Threads.atomic_add!(torc_stole, UInt64(1)) : nothing
+                    task[:counted] ? Threads.atomic_add!(torc_stole, UInt(1)) : nothing
                 end
             else
                 sleep(TORC_WORKER_YIELDTIME)
@@ -306,7 +307,7 @@ function work(task)
     # whether the result (y) is a primitive (copied automatically) or a composite object 
     # (see object_ex.jl toy example).
     task[:out] = y
-    task[:counted] ? Threads.atomic_add!(torc_executed, UInt64(1)) : nothing
+    task[:counted] ? Threads.atomic_add!(torc_executed, UInt(1)) : nothing
     task[:end_t] = time_ns()
 
     handle_completed_task(task)
@@ -317,25 +318,25 @@ function handle_completed_task(task)
         is_stolen = (get(task, :type, nothing) == "stolen")
 
         if is_stolen
-            native_task = unsafe_pointer_to_objref(Ptr{UInt64}(task[:mytask]))
+            native_task = unsafe_pointer_to_objref(Ptr{UInt}(task[:mytask]))
             native_task[:out] = task[:out]
             native_task[:start_t] = task[:start_t]; native_task[:end_t] = task[:end_t]
-            parent = unsafe_pointer_to_objref(Ptr{UInt64}(native_task[:parent]))
-            Threads.atomic_sub!(parent[:deps], UInt64(1))  
+            parent = unsafe_pointer_to_objref(Ptr{UInt}(native_task[:parent]))
+            Threads.atomic_sub!(parent[:deps], UInt(1))  
             lock(completed_tasks_lock); push!(parent[:completed], native_task); unlock(completed_tasks_lock)
 
-            _capture_time_stats(native_task)
+            _capture_time_stats(native_task[:submit_t], native_task[:start_t], native_task[:end_t])
             
             !isnothing(native_task[:callback]) ? exec_task_callback(native_task) : nothing
 
             native_task[:state] = completed
         
         else
-            parent = unsafe_pointer_to_objref(Ptr{UInt64}(task[:parent])) 
-            Threads.atomic_sub!(parent[:deps], UInt64(1))
+            parent = unsafe_pointer_to_objref(Ptr{UInt}(task[:parent])) 
+            Threads.atomic_sub!(parent[:deps], UInt(1))
             lock(completed_tasks_lock); push!(parent[:completed], task); unlock(completed_tasks_lock)
 
-            _capture_time_stats(task)
+            _capture_time_stats(task[:submit_t], task[:start_t], task[:end_t])
             
             !isnothing(task[:callback]) ? exec_task_callback(task) : nothing
 
@@ -400,7 +401,7 @@ function server_thread()
             "terminate" => begin
                 global torc_terminate_flag = true
                 # add TORC_NUM_WORKERS termination signals to the first level so that all worker threads are notified to terminate
-                foreach(_ -> enqueue(UInt64(1), nothing), 1:TORC_NUM_WORKERS)
+                foreach(_ -> enqueue(UInt(1), nothing), 1:TORC_NUM_WORKERS)
                 
             end
 
@@ -411,14 +412,14 @@ function server_thread()
 
             "answer" => begin
                 # phadjido performs deepcopy here (task[:mytask]) as well. I think it's unnecessary for the same reason as above
-                native_task = unsafe_pointer_to_objref(Ptr{UInt64}(task[:mytask]))
+                native_task = unsafe_pointer_to_objref(Ptr{UInt}(task[:mytask]))
                 native_task[:out] = task[:out]; native_task[:state] = completed
                 native_task[:start_t] = task[:start_t]; native_task[:end_t] = task[:end_t]
-                parent = unsafe_pointer_to_objref(Ptr{UInt64}(native_task[:parent]))
-                Threads.atomic_sub!(parent[:deps], UInt64(1))  
+                parent = unsafe_pointer_to_objref(Ptr{UInt}(native_task[:parent]))
+                Threads.atomic_sub!(parent[:deps], UInt(1))  
                 lock(completed_tasks_lock); push!(parent[:completed], native_task); unlock(completed_tasks_lock)
 
-                _capture_time_stats(native_task)
+                _capture_time_stats(native_task[:submit_t], native_task[:start_t], native_task[:end_t])
                 
                 !isnothing(native_task[:callback]) ? exec_task_callback(task) : nothing
 
@@ -429,7 +430,7 @@ function server_thread()
                 # `task === nothing` means we popped the `nothing` marker that signals “no work”
                 # to one of this node's workers. If we don't put it back, that worker will never
                 # get the signal and will block, causing a deadlock during 
-                t = isnothing(task) ? (enqueue(UInt64(1), nothing); Dict(:type => "nowork")) :
+                t = isnothing(task) ? (enqueue(UInt(1), nothing); Dict(:type => "nowork")) :
                 begin
                     task[:type] = isempty(task) ? "nowork" : "stolen"
                     if task[:type] == "stolen" && task[:counted]
@@ -462,8 +463,10 @@ function server_thread()
 end
 
 # maybe not inline
-@inline function enqueue(level::UInt64, task::Union{Dict{Symbol, Any}, Nothing})
+@inline function enqueue(level::UInt, task::Union{Dict{Symbol, Any}, Nothing})
     push!(torc_queue[level], task)
+    
+    nothing
 end
 
 function dequeue()
@@ -474,8 +477,9 @@ function dequeue()
         if !isnothing(task)
             return something(task) 
         end
-    end    
-    Dict()
+    end
+
+    Dict{Symbol,Any}()
     # phadjido had sleep() in both functions, which caused x2 idle time - we keep sleep() only in the _task_scheduler_loop()
 end
 
@@ -494,7 +498,7 @@ function dequeue_steal()
         end
     end
 
-    Dict()
+    Dict{Symbol,Any}()
 end
 
 function wait_tasks_scheduler_loop()
@@ -505,12 +509,12 @@ function wait_tasks_scheduler_loop()
         if isempty(task)
             if ctx.num_procs > 1 && TORC_STEALING_ENABLED[]
                 task = steal()
-                Threads.atomic_add!(torc_steal_attempts, UInt64(1))
+                Threads.atomic_add!(torc_steal_attempts, UInt(1))
                 if task[:type] == "nowork"
                     sleep(TORC_WORKER_YIELDTIME)
                     break
                 end
-                task[:counted] ? Threads.atomic_add!(torc_stole, UInt64(1)) : nothing
+                task[:counted] ? Threads.atomic_add!(torc_stole, UInt(1)) : nothing
             else
                 sleep(TORC_WORKER_YIELDTIME)
                 break
@@ -521,11 +525,15 @@ function wait_tasks_scheduler_loop()
         task[:start_t] = time_ns()
         work(task)
     end
+
+    nothing
 end
 
 function torc_wait(tasks = nothing; return_completed = false)
     isnothing(tasks) || return _waitspec(tasks, return_completed)
     _waitall(return_completed)
+
+    nothing
 end
 
 function _waitall(return_completed::Bool)
@@ -554,13 +562,13 @@ function _waitall(return_completed::Bool)
     # [Fix] In the julia version, we return the actual Task objects
     # they can be accessed via the :myfuture field of each completed task dictionary, which holds a pointer
     # to the original Task object created at submit()
-    return_completed ? [unsafe_pointer_to_objref(Ptr{UInt64}(task[:myfuture])) for task in main_task[:completed]] : nothing
+    return_completed ? [unsafe_pointer_to_objref(Ptr{UInt}(task[:myfuture])) for task in main_task[:completed]] : nothing
 end
 
 function _waitspec(tasks::Vector{TorcTask}, return_completed::Bool; ref_task = nothing)
-    main_task = isnothing(ref_task) ? _torc_tls_get_curr_task() : unsafe_pointer_to_objref(Ptr{UInt64}(ref_task))
-    rec_tasks = Dict{UInt64, Bool}()
-    pending_tasks = UInt64[]
+    main_task = isnothing(ref_task) ? _torc_tls_get_curr_task() : unsafe_pointer_to_objref(Ptr{UInt}(ref_task))
+    rec_tasks = Dict{UInt, Bool}()
+    pending_tasks = UInt[]
 
     for task in tasks
         t = task.desc[:mytask]
@@ -593,21 +601,29 @@ function _remote_workers_sync()
         flag = MPI_mod.Test(req)
         flag || sleep(TORC_WORKER_YIELDTIME)  
     end
+
+    nothing
 end
 
 function _terminate_nodes() 
     foreach(node -> MPI_mod.send(Dict(:type => "terminate"), ctx.comm; dest = node, tag = TORC_SERVER_TAG), 1:(ctx.num_procs - 1))
+
+    nothing
 end
 
 function _notify_master_server_thread()
     MPI_mod.send(Dict(:type => "exit"), ctx.comm; dest = 0, tag = TORC_SERVER_TAG)
+
+    nothing
 end
 
 function _terminate_server_threads()
     foreach(node -> MPI_mod.send(Dict(:type => "exit"), ctx.comm; dest = node, tag = TORC_SERVER_TAG), 1:(ctx.num_procs - 1))
+
+    nothing
 end
 
-function torc_finalize(MPI_finalize)
+function torc_finalize(MPI_finalize::Bool)
     TORC_USE_SERVER ? wait(server_thread_lock) : nothing
    
     _torc_stats(); torc_stolen[] = 0
@@ -624,26 +640,29 @@ function _finalize()
     # however, it is more logical to place them in the last level of the queue, 
     # since that level is intended for this
     global torc_terminate_flag = true
-    foreach(_ -> enqueue(UInt64(1), nothing), 1:TORC_NUM_WORKERS) 
+    foreach(_ -> enqueue(UInt(1), nothing), 1:TORC_NUM_WORKERS) 
     ctx.num_procs > 1 ? _terminate_nodes() : nothing
 end
 
 function exec_task_callback(task)
     cb_task = task[:cbtask]
-    cb_task[:args] = unsafe_pointer_to_objref(Ptr{UInt64}(task[:myfuture]))
+    cb_task[:args] = unsafe_pointer_to_objref(Ptr{UInt}(task[:myfuture]))
     cb_task[:submit_t] = time_ns()
 
     # if the callback is async, submit it to the queue for later execution, otherwise execute it immediately
     task[:async_callback] ? enqueue(cb_task[:level], cb_task) : begin
         cb_task[:start_t] = time_ns(); cb_task[:f](cb_task[:args]); cb_task[:end_t] = time_ns()
-        task[:counted] ? Threads.atomic_add!(torc_executed, UInt64(1)) : nothing
-        _capture_time_stats(cb_task)
+        task[:counted] ? Threads.atomic_add!(torc_executed, UInt(1)) : nothing
+        _capture_time_stats(cb_task[:submit_t], cb_task[:start_t], cb_task[:end_t])
     end
+
+    nothing
 end
 
-function _agg_time_stats(pending_q, exec_q)
-    agg(q) = begin
-        _sum, _cnt = UInt64(0), UInt64(0)
+function _agg_time_stats(pending_q::ConcurrentQueue{UInt}, exec_q::ConcurrentQueue{UInt})
+    agg(q)::Tuple{UInt, UInt} = begin
+        _sum::UInt = 0
+        _cnt::UInt = 0
         while true
             t = maybepopfirst!(q)
             isnothing(t) && break
@@ -656,15 +675,18 @@ function _agg_time_stats(pending_q, exec_q)
     t1 = Threads.@spawn agg(pending_q)
     t2 = Threads.@spawn agg(exec_q)
 
-    return fetch(t1), fetch(t2)
+    res1 = fetch(t1)::Tuple{UInt, UInt}
+    res2 = fetch(t2)::Tuple{UInt, UInt}
+
+    res1, res2
 end
 
 function _torc_stats()
-    created = Threads.atomic_xchg!(torc_created, UInt64(0))
-    executed = Threads.atomic_xchg!(torc_executed, UInt64(0))
-    stole = Threads.atomic_xchg!(torc_stole, UInt64(0))
-    steal_attempts = Threads.atomic_xchg!(torc_steal_attempts, UInt64(0))
-    max_queue_depth = Threads.atomic_xchg!(torc_max_queue_depth, UInt64(0))
+    created = Threads.atomic_xchg!(torc_created, UInt(0))
+    executed = Threads.atomic_xchg!(torc_executed, UInt(0))
+    stole = Threads.atomic_xchg!(torc_stole, UInt(0))
+    steal_attempts = Threads.atomic_xchg!(torc_steal_attempts, UInt(0))
+    max_queue_depth = Threads.atomic_xchg!(torc_max_queue_depth, UInt(0))
 
     (pending_sum, pending_cnt), (exec_sum, exec_cnt) = _agg_time_stats(node_tasks_pending_time, node_tasks_execution_time)
 
@@ -690,11 +712,15 @@ function _torc_stats()
     end
 
     flush(stdout)
+    
+    nothing
 end
 
-function _capture_time_stats(task)
-    push!(node_tasks_pending_time, task[:start_t] - task[:submit_t])
-    push!(node_tasks_execution_time, task[:end_t] - task[:start_t])
+function _capture_time_stats(submit_t::UInt64, start_t::UInt64, end_t::UInt64)
+    push!(node_tasks_pending_time, start_t - submit_t)
+    push!(node_tasks_execution_time, end_t - start_t)
+    
+    nothing
 end
 
 function spmd(func, args...; counted = true, return_completed = true,  kwargs...)
@@ -706,13 +732,15 @@ function spmd(func, args...; counted = true, return_completed = true,  kwargs...
     _waitall(return_completed)
 end
 
-function torc_map(func, iterables...; chunksize = 1, args = (), kwargs...)
+function torc_map(func, iterables...; chunksize::Union{UInt,Nothing} = nothing, args = (), kwargs...)
     # parallel equivalent of Python's built-in map.
     # compared to the corresponding torcpy version (see test5.jl):
     # 1. supports additional positional arguments beyond the elements of the iterable 
     # 2. supports keyword arguments
 
     items = zip(iterables...)
+
+    chunksize = something(chunksize, max(cld(length(iterables[1]), ctx.num_procs * TORC_NUM_WORKERS), 1))
 
     _wrapper = x -> func(x..., args...; kwargs...)
     
@@ -729,13 +757,15 @@ function torc_map(func, iterables...; chunksize = 1, args = (), kwargs...)
     chunksize == 1 ? results : vcat(results...)
 end
 
-function torc_starmap(func, iterable; chunksize = 1, args = (), kwargs...)
+function torc_starmap(func, iterable; chunksize::Union{UInt,Nothing} = nothing, args = (), kwargs...)
     # parallel equivalent of Python's built-in starmap
     # similar to map, but each element of the iterable is itself an iterable 
     # whose elements are unpacked as args to the function.
     # data = [(1,2), (3,4)]: starmap(func, data) -> [func(1,2), func(3,4)]
     # + supports extra positional and keyword arguments
-   items = iterable isa AbstractArray ? iterable : Base.Generator(x -> x, iterable)
+   items = iterable 
+
+   chunksize = something(chunksize, max(cld(length(items), ctx.num_procs * TORC_NUM_WORKERS), 1))
 
     _wrapper = x -> func(x..., args...; kwargs...)
     
@@ -770,8 +800,10 @@ function get(ar::AsyncResult)
     all(x -> isa(x, AbstractArray), results) ? collect(Iterators.flatten(results)) : results
 end
 
-function torc_map_async(func, iterables...; chunksize = 1, args = (), callback = nothing, kwargs...)
+function torc_map_async(func, iterables...; chunksize::Union{UInt,Nothing} = nothing, args = (), callback = nothing, kwargs...)
     items = zip(iterables...) 
+
+    chunksize = something(chunksize, max(cld(length(iterables[1]), ctx.num_procs * TORC_NUM_WORKERS), 1))
 
     _wrapper = x -> func(x..., args...; kwargs...)
 
@@ -797,8 +829,10 @@ function torc_map_async(func, iterables...; chunksize = 1, args = (), callback =
 
 end
 
-function torc_starmap_async(func, iterable; chunksize = 1, args = (), callback = nothing, kwargs...)
-    items = iterable isa AbstractArray ? iterable : Base.Generator(x -> x, iterable)
+function torc_starmap_async(func, iterable; chunksize::Union{UInt,Nothing} = nothing, args = (), callback = nothing, kwargs...)
+    items = iterable 
+
+    chunksize = something(chunksize, max(cld(length(items), ctx.num_procs * TORC_NUM_WORKERS), 1))
 
     _wrapper = x -> func(x..., args...; kwargs...)
 
@@ -824,11 +858,11 @@ function torc_starmap_async(func, iterable; chunksize = 1, args = (), callback =
 
 end
 
-function torc_reduce(func, data; chunksize = nothing, direction = :column, mode = "1d", args = (), kwargs...)
+function torc_reduce(func, data; chunksize::Union{UInt,Nothing} = nothing, direction = :column, mode = "1d", args = (), kwargs...)
     # performs associative reductions. supports 1D/2D (2D: supported only for matrices) reductions on vectors or matrices (row-wise or column-wise)
     # (producing scalars or vectors) (see test7.jl)
     mode == "2d" && isa(data, AbstractVector) && throw(ArgumentError("2D reduction requires a matrix."))
-    ndim = isa(data, AbstractVector) ? 1 : (direction === :column ? size(data, 1) : size(data, 2))
+    ndim = isa(data, AbstractVector) ? length(data) : (direction === :column ? size(data, 1) : size(data, 2))
     chunksize = something(chunksize, max(cld(ndim, ctx.num_procs * TORC_NUM_WORKERS), 1))
 
     local_reduce(x) = begin
@@ -905,17 +939,21 @@ function torc_reduce(func, data; chunksize = nothing, direction = :column, mode 
     return res
 end
 
-function torc_mapReduce(map_func, reduce_func, iterables...; chunksize = 1, args = (), kwargs...)
+function torc_mapReduce(map_func, reduce_func, iterables...; chunksize::Union{UInt,Nothing} = nothing, args = (), kwargs...)
+    chunksize = something(chunksize, max(cld(length(iterables[1]), ctx.num_procs * TORC_NUM_WORKERS), 1))
+
     # 1 -> map
     map_items = torc_map(map_func, iterables...; chunksize = chunksize, args = args, kwargs...)
     # 2 -> reduce
     torc_reduce(reduce_func, map_items; chunksize = chunksize, args = args, kwargs...)
 end
 
-function torc_filter(func, iterables...; chunksize = 1, args = (), kwargs...)
+function torc_filter(func, iterables...; chunksize::Union{UInt,Nothing} = nothing, args = (), kwargs...)
     items = zip(iterables...)
     _type = typeof(iterables[1])
     _constr = _type <: AbstractArray ? collect : _type
+
+    chunksize = something(chunksize, max(cld(length(iterables[1]), ctx.num_procs * TORC_NUM_WORKERS), 1))
 
     _wrapper = chunksize == 1 ? (x -> func(x..., args...; kwargs...) ? x : nothing) :
         (ch -> begin out = Any[]; for x in ch func(x..., args...; kwargs...) && push!(out, x); end; out end)
@@ -929,9 +967,12 @@ function torc_filter(func, iterables...; chunksize = 1, args = (), kwargs...)
     _constr(chunksize == 1 ? filter(!isnothing, results) : vcat(results...))
 end
 
-function torc_mapPairs(func, xs, ys; chunksize = 1, args = (), kwargs...)
+function torc_mapPairs(func::Function, xs::AbstractVector, ys::AbstractVector; 
+    chunksize::Union{UInt,Nothing} = nothing, args::Tuple = (), kwargs...)
     nx, ny = length(xs), length(ys)
     results = Array{Any}(undef, nx, ny)
+
+    chunksize = something(chunksize, max(cld(nx, ctx.num_procs * TORC_NUM_WORKERS), 1))
     
     idx_pairs = Iterators.product(1:nx, 1:ny)
     chunks = chunksize == 1 ? [(i,) for i in idx_pairs] : Iterators.partition(idx_pairs, chunksize)
@@ -946,11 +987,69 @@ function torc_mapPairs(func, xs, ys; chunksize = 1, args = (), kwargs...)
     results
 end
 
-function torc_mapPairsReduce(map_func, reduce_func, xs, ys; chunksize = 1, direction = :column, mode = "1d", args = (), kwargs...)
+function torc_mapPairsReduce(map_func::Function, reduce_func::Function, xs::AbstractVector, ys::AbstractVector; chunksize::Union{UInt,Nothing} = nothing, 
+                            direction::Symbol = :column, mode::String = "1d", args::Tuple = (), kwargs...)
+
+    chunksize = something(chunksize, max(cld(length(xs), ctx.num_procs * TORC_NUM_WORKERS), 1))
+    
     # 1 -> pairs from map
     mapPair_mat = torc_mapPairs(map_func, xs, ys; chunksize = chunksize, args = args, kwargs...)
     # 2 -> reduce
     torc_reduce(reduce_func, mapPair_mat; chunksize = chunksize, direction = direction, mode = mode, args = args, kwargs...)
+end
+
+function torc_scan(func::Function, data::Vector{T}; chunksize::Union{UInt,Nothing} = nothing, mode::String = "inclusive", 
+                   identity = nothing, args::Tuple = (), kwargs...) where T
+
+    ndim = length(data)
+    chunksize = something(chunksize, max(cld(ndim, ctx.num_procs * TORC_NUM_WORKERS), 1))
+
+    prefix_chunk = (x, args...; kwargs...) -> begin
+        _x = collect(x)
+        res = similar(_x)
+        if mode == "exclusive"
+            res[1] = identity === nothing ? zero(T) : identity
+            for i in 2:length(_x)
+                res[i] = func(res[i-1], _x[i-1], args...; kwargs...)
+            end
+        else 
+            res[1] = _x[1]
+            for i in 2:length(_x)
+                res[i] = func(res[i-1], _x[i], args...; kwargs...)
+            end
+        end
+        res
+    end
+    
+    _wrapper_prefix = x -> prefix_chunk(x, args...; kwargs...)
+    
+    futures = [submit(_wrapper_prefix, ch) for ch in Iterators.partition(data, chunksize)]
+    _waitall(false)
+    
+    chunk_pref = [result(f) for f in futures]
+
+    _chunk_acc = [c[end] for c in chunk_pref]
+    _total_acc = similar(_chunk_acc)
+    _total_acc[1] = _chunk_acc[1]
+    
+    for i in 2:length(_chunk_acc)
+         _total_acc[i] = func(_total_acc[i-1], _chunk_acc[i]) 
+    end
+
+    _offsets = [zero(T); _total_acc[1:end-1]]
+
+    _reduce_chunks = (c, offset, args...; kwargs...) -> begin
+        _x = collect(c); [func(x, offset, args...; kwargs...) for x in _x]
+    end
+
+    _wrapper_reduce = (x, offset) -> _reduce_chunks(x, offset, args...; kwargs...)
+    
+    futures = [submit(_wrapper_reduce, ch, off) for (ch, off) in zip(chunk_pref, _offsets)]
+    _waitall(false)
+    
+    results = [result(t) for t in futures]
+    vcat(results...)
+
 end
 
 function _enable_stealing_()

@@ -14,7 +14,7 @@ const THREAD_MULTIPLE = 3
 const COMM_WORLD = COMM(0, 1)
 
 Barrier(::COMM) = nothing
-Ibarrier(comm::COMM) = Request(true)
+Ibarrier(::COMM) = Request(true)
 Test(req::Request) = req.completed
 Comm_rank(c::COMM) = c.rank
 Comm_size(c::COMM) = c.num_procs
