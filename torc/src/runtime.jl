@@ -533,7 +533,6 @@ function torc_wait(tasks = nothing; return_completed = false)
     isnothing(tasks) || return _waitspec(tasks, return_completed)
     _waitall(return_completed)
 
-    nothing
 end
 
 function _waitall(return_completed::Bool)
@@ -1033,7 +1032,7 @@ function torc_scan(func::Function, data::Vector{T}; chunksize::Union{UInt,Nothin
     _total_acc[1] = _chunk_acc[1]
     
     for i in 2:length(_chunk_acc)
-         _total_acc[i] = func(_total_acc[i-1], _chunk_acc[i]) 
+        _total_acc[i] = func(_total_acc[i-1], _chunk_acc[i], args...; kwargs...)
     end
 
     _offsets = [zero(T); _total_acc[1:end-1]]
