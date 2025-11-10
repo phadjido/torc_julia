@@ -1,29 +1,12 @@
-"""
-(C) Copyright IBM Corporation 2019
-All rights reserved. This program and the accompanying materials
-are made available under the terms of the Eclipse Public License v1.0
-which accompanies this distribution, and is available at
-http://www.eclipse.org/legal/epl-v10.html
-"""
-
-"""
-Demonstration of work stealing
-"""
 import time
 import torcpy as torc
 
-
 def work(x):
-    time.sleep(0.3)
+    if torc.node_id() % 2 == 0:
+        time.sleep(0.1)
     y = x*x
     print("taskfun inp={}, out={} ...on node {:d}".format(x, y, torc.node_id()), flush=True)
     return y
-
-
-"""
-Main test case: All tasks are submitted to rank 1 and the number of ranks ranges from 2 to 17
-"""
-
 
 def main():
     nodes = torc.num_nodes()
@@ -42,7 +25,7 @@ def main():
     t_all = []
     for i in sequence:
         try:
-            task = torc.submit(work, i, qid=1)
+            task = torc.submit(work, i)
             t_all.append(task)
         except ValueError:
             print("torc.submit: invalid argument")

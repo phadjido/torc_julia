@@ -1,3 +1,5 @@
+# parallel monte carlo estimation of π using torcjulia
+
 include("../torc/src/torc.jl")
 import .torcjulia
 

@@ -21,13 +21,13 @@ function fib(n::UInt64)
             result = torcjulia.result(task1) + torcjulia.result(task2)
         end
     end
-
     
-    return result
+    result
 end
 
 function main() 
-    n = UInt64(42)
+    # torcjulia.enable_stealing()
+    n = UInt64(45)
     start_time = time_ns() * 1e-9
     result = fib(n)
     end_time = time_ns() * 1e-9

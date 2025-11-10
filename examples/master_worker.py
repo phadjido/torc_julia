@@ -10,7 +10,7 @@ def work(x):
     return y
 
 def main():
-    ntasks = 512
+    ntasks = 20
     sequence = range(1, ntasks + 1)
 
     t1 = time_()
@@ -21,6 +21,6 @@ def main():
 
     torc.wait()
 
-    print(f"Total time: {time_() - t1}")
+    print(f"total time: {time_() - t1}")
 
 torc.start(main)

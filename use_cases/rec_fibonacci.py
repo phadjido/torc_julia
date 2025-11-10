@@ -1,7 +1,7 @@
 import torcpy as torc
 from time import perf_counter as time
 
-FIBONACCI_NUMS = 42
+FIBONACCI_NUMS = 43
 THRES = 30
 
 def fib(n: int) -> int:

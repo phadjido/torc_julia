@@ -1,3 +1,6 @@
+# parallel global optimization of the rosenbrock function using the hooke-jeeves algorithm
+# distributes chunks of trials across tasks with torcjulia for concurrent execution
+
 include("../torc/src/torc.jl")
 import .torcjulia
 
@@ -141,14 +144,13 @@ function hooke_jeeves()
     _seed = 69
     
     _work(1, nvars, 10, _seed) # warm up
+
+    args = [(i, nvars, chunk_sizes[i], _seed) for i in 1:ntasks]
     
     t0 = time_ns() * 1e-9
-    tasks = [torcjulia.submit(_work, i, nvars, chunk_sizes[i], _seed) for i in 1:ntasks]
-
-    torcjulia.torc_wait()
+    results = torcjulia.torc_starmap(_work, args; chunksize = UInt(1))
+    
     elapsed = time_ns() * 1e-9 - t0
-
-    results = [torcjulia.result(t) for t in tasks]
 
     best_fx = Inf
     best_x = zeros(nvars)
