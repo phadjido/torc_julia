@@ -3,17 +3,25 @@ import .torcjulia
 
 using Crayons, Random, Statistics
 
-function _priority_task(name, priority)
-    color = priority == torcjulia.TaskPriority.high ? :red :
-            priority == torcjulia.TaskPriority.medium ? :yellow : :green
-    println(Crayon(foreground = color)("Task $name with priority $(priority.level) is running")) 
-    sleep(0.5)
-    nothing
+function priority_task_func(i, p)
+    color = p == torcjulia.TaskPriority.high ? :red :
+            p == torcjulia.TaskPriority.medium ? :yellow : :green
+    println(Crayon(foreground=color)("Task $i [priority: $(p.level)] started"))
+    n = 800 + rand(0:500)
+    s = sum(rand(n, n)) / n^2
+    sleep(0.2 + rand() * 0.2)
+    println(Crayon(foreground=color)("Task $i [priority: $(p.level)] finished (avg=$s)"))
+    return s
 end
 
-function _independent_task(name)
-    println(Crayon(foreground=:blue)("Independent task $name started"))
+function independent_task_func(i)
+    println(Crayon(foreground=:blue)("Independent task $i started"))
+    N = rand(3_000:5_000)
+    primes = [n for n in 2:N if all(n % d != 0 for d in 2:floor(Int, sqrt(n)))]
+    avg_prime = mean(primes)
     sleep(0.3 + rand() * 0.2)
+    println(Crayon(foreground=:blue)("Independent task $i finished (avg prime = $(round(avg_prime, digits=2)))"))
+    avg_prime
 end
 
 function main()
@@ -23,21 +31,15 @@ function main()
 
     priorities = [torcjulia.TaskPriority.low, torcjulia.TaskPriority.medium, torcjulia.TaskPriority.high]
 
-    priority_tasks = [
-        Dict(:f => ()->_priority_task(i, p), :priority => p)
-        for (i, p) in enumerate(rand(priorities, num_priority_tasks))
-    ]
+    for i in 1:num_independent_tasks
+        torcjulia.submit(independent_task_func, i)
+    end
 
-    independent_tasks = [
-        Dict(:f => ()->_independent_task(i))
-        for i in 1:num_independent_tasks
-    ]
-    
-    _ = [torcjulia.submit(t[:f]) for t in independent_tasks]
-    _ = [torcjulia.submit(t[:f]; priority = t[:priority]) for t in priority_tasks]
-    
+    for (i, p) in enumerate(rand(priorities, num_priority_tasks))
+        torcjulia.submit(priority_task_func, i, p; priority = p)
+    end
+
     torcjulia.torc_wait()
-
     println(Crayon(foreground=:magenta)("\nAll tasks completed!"))
 end
 
