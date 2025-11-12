@@ -1,6 +1,6 @@
 # parallel monte carlo estimation of π using torcjulia
 
-include("../torc/src/torc.jl")
+include("../src/torcjulia.jl")
 import .torcjulia
 
 const INTERVAL = 50000

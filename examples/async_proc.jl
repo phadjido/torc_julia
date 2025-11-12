@@ -1,5 +1,5 @@
-include("../torc/src/torc.jl")
-using .torcjulia
+include("../src/torcjulia.jl")
+import .torcjulia
 
 function combine_values(a, b)
     sleep(0.2 + 0.1*rand())  #

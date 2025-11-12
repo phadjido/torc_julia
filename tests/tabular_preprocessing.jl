@@ -2,11 +2,10 @@
 # computes mean and std per column for z-score normalization (fitting)
 # distributes computation across row blocks using torcjulia (a pattern similar to Mneme)
 
-include("../torc/src/torc.jl")
+include("../src/torcjulia.jl")
 import .torcjulia
 
 using Printf
-
 
 OFFSETS_FILEPATH = "/path/to/offsets/file (.dat)"
 DATASET_FILEPATH = "path/to/dataset/file (.csv)"

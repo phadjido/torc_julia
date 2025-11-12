@@ -14,6 +14,7 @@ import Base: get
 
 using ThreadPinning
 using ConcurrentCollections
+using DataStructures
 using InteractiveUtils
 
 using Match
@@ -91,6 +92,41 @@ end
     torc_tls_curr_task[Threads.threadid()][] = task
 end
 
+mutable struct ConcurrentPriorityQueue{T}
+    queue::PriorityQueue{T, UInt}
+    lock::Threads.SpinLock
+    ConcurrentPriorityQueue{T}() where T = new(PriorityQueue{T, UInt}(Base.Order.Reverse), Threads.SpinLock())
+end
+
+function Base.push!(priority_queue::ConcurrentPriorityQueue{T}, item::T, priority::UInt) where T
+    lock(priority_queue.lock)
+    try
+        enqueue!(priority_queue.queue, item, priority)
+    finally
+        unlock(priority_queue.lock)
+    end
+end
+
+function _maybepopfirst!(priority_queue::ConcurrentPriorityQueue{T}) where T
+    lock(priority_queue.lock)
+    try
+        return isempty(priority_queue.queue) ? nothing : Some(dequeue!(priority_queue.queue))
+    finally
+        unlock(priority_queue.lock)
+    end
+end
+
+Base.isempty(priority_queue::ConcurrentPriorityQueue) = begin
+    lock(priority_queue.lock)
+    try
+        return isempty(priority_queue.queue)
+    finally
+        unlock(priority_queue.lock)
+    end
+end
+
+const torc_priority_queue = ConcurrentPriorityQueue{Dict{Symbol, Any}}()
+
 # not type stable. maybe we should fall back to raw struct fields
 mutable struct TorcTask
     desc::Dict{Symbol,Any}   
@@ -123,6 +159,17 @@ end
     running     
     completed    
 end
+
+struct TaskPriorityLevel
+    level::Symbol
+    val::UInt
+end
+
+const TaskPriority = (
+    low = TaskPriorityLevel(:low, UInt(1)),
+    medium = TaskPriorityLevel(:medium, UInt(2)),
+    high = TaskPriorityLevel(:high, UInt(3))
+)
 
 const node_created_tasks = ConcurrentQueue{TorcTask}()
 const node_tasks_pending_time = ConcurrentQueue{UInt}()
@@ -186,7 +233,8 @@ function launch(func::Function)
 
 end
 
-function submit(func, args...; qid = -1, callback = nothing, async_callback = true, counted = true, forced_node = false, kwargs...)
+function submit(func, args...; qid = -1, callback = nothing, async_callback::Bool = true, counted::Bool = true, forced_node::Bool = false, 
+                priority::TaskPriorityLevel = TaskPriority.low, kwargs...)
     # qid (when given by the user) corresponds to the ID of the MPI process that holds the desired queue
     if !(qid isa Integer)
         @error "submit: invalid qid value ($qid)" "qid must be an integer, -1 (default), or nothing"
@@ -198,7 +246,7 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback = tr
         throw(ArgumentError("submit: invalid qid value ($qid)"))
     end
 
-    task = create_task(func, callback, async_callback, counted, forced_node, args...; kwargs...)
+    task = create_task(func, callback, async_callback, counted, forced_node, priority, args...; kwargs...)
     task[:mytask] = UInt(pointer_from_objref(task))
 
     Threads.atomic_max!(torc_max_queue_depth, task[:level])
@@ -209,7 +257,7 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback = tr
         qid = trunc(UInt, _qid / TORC_NUM_WORKERS); task[:forced_node] = false
     end
     
-    task[:cbtask] = !isnothing(callback) ? create_cb_task(callback, counted, task[:level]) : nothing
+    task[:cbtask] = !isnothing(callback) ? create_cb_task(callback, counted, priority, task[:level]) : nothing
 
     counted ? Threads.atomic_add!(torc_created, UInt(1 + (!isnothing(callback) ? 1 : 0))) : nothing
 
@@ -224,7 +272,8 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback = tr
     task_f
 end
 
-function create_task(f::Function, callback::Union{Function, Nothing}, async_callback::Bool, counted::Bool, forced_node::Bool, args...; kwargs...)
+function create_task(f::Function, callback::Union{Function, Nothing}, async_callback::Bool, counted::Bool, forced_node::Bool, 
+                     priority::TaskPriorityLevel, args...; kwargs...)
     parent = _torc_tls_get_curr_task()
     Threads.atomic_add!(parent[:deps], UInt(1)) 
 
@@ -240,6 +289,7 @@ function create_task(f::Function, callback::Union{Function, Nothing}, async_call
         :level => min(parent[:level] + 1, TORC_QUEUE_LEVELS),
         :state => pending,
         :forced_node => forced_node ? true : false,
+        :priority => priority,
         :submit_t => time_ns(),
         :out => nothing,
         :args => args,
@@ -247,7 +297,7 @@ function create_task(f::Function, callback::Union{Function, Nothing}, async_call
     )
 end
 
-function create_cb_task(f::Function, counted::Bool, level::UInt)
+function create_cb_task(f::Function, counted::Bool, priority::TaskPriorityLevel, level::UInt)
     parent = _torc_tls_get_curr_task()
     Threads.atomic_add!(parent[:deps], UInt(1)) 
 
@@ -260,6 +310,7 @@ function create_cb_task(f::Function, counted::Bool, level::UInt)
         :level => level,
         :state => pending,
         :forced_node => false,
+        :priority => priority,
         :out => nothing,
         :args => (),
         :kwargs => NamedTuple()
@@ -464,12 +515,22 @@ end
 
 # maybe not inline
 @inline function enqueue(level::UInt, task::Union{Dict{Symbol, Any}, Nothing})
-    push!(torc_queue[level], task)
+   
+    if isnothing(task) || (haskey(task, :priority) && task[:priority] == TaskPriority.low)
+        push!(torc_queue[level], task)
+    else
+        push!(torc_priority_queue, task, task[:priority].val)
+    end
     
     nothing
 end
 
 function dequeue()
+    task = _maybepopfirst!(torc_priority_queue)
+    if !isnothing(task)
+        return something(task) 
+    end
+
     # try to get a task from innermost to outermost level
     # (innermost tasks have highest priority and the idea is to remain local to the node that submitted them)
     for level in 1:TORC_QUEUE_LEVELS
@@ -484,6 +545,14 @@ function dequeue()
 end
 
 function dequeue_steal()
+    task_opt = _maybepopfirst!(torc_priority_queue)
+    if !isnothing(task_opt)
+        task = something(task_opt)
+        if !task[:forced_node]
+            return task
+        end
+    end
+
     for level in TORC_QUEUE_LEVELS:-1:1
         task_opt = maybepopfirst!(torc_queue[level])
         
@@ -731,7 +800,8 @@ function spmd(func, args...; counted = true, return_completed = true,  kwargs...
     _waitall(return_completed)
 end
 
-function torc_map(func, iterables...; chunksize::Union{UInt,Nothing} = nothing, args = (), kwargs...)
+function torc_map(func, iterables...; chunksize::Union{UInt,Nothing} = nothing, qid = -1, 
+                  counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = low, args = (), kwargs...)
     # parallel equivalent of Python's built-in map.
     # compared to the corresponding torcpy version (see test5.jl):
     # 1. supports additional positional arguments beyond the elements of the iterable 
@@ -744,10 +814,11 @@ function torc_map(func, iterables...; chunksize::Union{UInt,Nothing} = nothing, 
     _wrapper = x -> func(x..., args...; kwargs...)
     
     futures = if chunksize == 1
-        [submit(_wrapper, x) for x in items]
+        [submit(_wrapper, x; qid = qid, counted = counted, forced_node = forced_node, priority = priority) for x in items]
     else
         _ch_wrapper = ch -> [_wrapper(x) for x in ch]
-        [submit(_ch_wrapper, ch) for ch in Iterators.partition(items, chunksize)]
+        [submit(_ch_wrapper, ch; qid = qid, counted = counted, forced_node = forced_node, priority = priority) 
+                for ch in Iterators.partition(items, chunksize)]
     end
     
     _waitall(false)
@@ -1075,6 +1146,5 @@ function gettime()
     # compatibility with torc
     time()
 end
-
     
 end

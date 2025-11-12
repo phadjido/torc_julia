@@ -1,6 +1,6 @@
 # parallel recursive computation of fibonacci nums using torcjulia
 
-include("../torc/src/torc.jl")
+include("../src/torcjulia.jl")
 import .torcjulia
 
 const FIBONACCI_NUMS = 45

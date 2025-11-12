@@ -1,5 +1,6 @@
-include("../torc/src/torc.jl")
+include("../src/torcjulia.jl")
 import .torcjulia
+
 using Random
 
 Random.seed!(1234)  

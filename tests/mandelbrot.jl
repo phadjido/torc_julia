@@ -1,7 +1,7 @@
 # parallel mandelbrot set generation
 # splits the image into row blocks processed concurrently using torcjulia
 
-include("../torc/src/torc.jl")
+include("../src/torcjulia.jl")
 import .torcjulia
 
 using Colors, ColorSchemes, Images, FileIO
