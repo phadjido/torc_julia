@@ -791,7 +791,7 @@ function _capture_time_stats(submit_t::UInt64, start_t::UInt64, end_t::UInt64)
     nothing
 end
 
-function spmd(func, args...; counted = true, return_completed = true,  kwargs...)
+function spmd(func, args...; counted = true, return_completed = true, kwargs...)
     # compared to the Python SPMD version, keyword arguments are also supported here (see test4.jl)
     for node in 0:ctx.num_procs - 1
         submit(func, args...; qid = node, counted = counted, kwargs...)
@@ -801,7 +801,8 @@ function spmd(func, args...; counted = true, return_completed = true,  kwargs...
 end
 
 function torc_map(func, iterables...; chunksize::Union{UInt,Nothing} = nothing, qid = -1, 
-                  counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = low, args = (), kwargs...)
+                  counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
+                  args::Tuple = (), kwargs...)
     # parallel equivalent of Python's built-in map.
     # compared to the corresponding torcpy version (see test5.jl):
     # 1. supports additional positional arguments beyond the elements of the iterable 
@@ -827,7 +828,9 @@ function torc_map(func, iterables...; chunksize::Union{UInt,Nothing} = nothing, 
     chunksize == 1 ? results : vcat(results...)
 end
 
-function torc_starmap(func, iterable; chunksize::Union{UInt,Nothing} = nothing, args = (), kwargs...)
+function torc_starmap(func, iterable; chunksize::Union{UInt,Nothing} = nothing, qid = -1, 
+                      counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
+                      args::Tuple = (), kwargs...)
     # parallel equivalent of Python's built-in starmap
     # similar to map, but each element of the iterable is itself an iterable 
     # whose elements are unpacked as args to the function.
@@ -840,10 +843,11 @@ function torc_starmap(func, iterable; chunksize::Union{UInt,Nothing} = nothing, 
     _wrapper = x -> func(x..., args...; kwargs...)
     
    futures = if chunksize == 1
-        [submit(_wrapper, x) for x in items]
+        [submit(_wrapper, x; qid = qid, counted = counted, forced_node = forced_node, priority = priority) for x in items]
     else
         _ch_wrapper = ch -> [_wrapper(x) for x in ch]
-        [submit(_ch_wrapper, ch) for ch in Iterators.partition(items, chunksize)]
+        [submit(_ch_wrapper, ch; qid = qid, counted = counted, forced_node = forced_node, priority = priority) 
+                for ch in Iterators.partition(items, chunksize)]
     end
 
     _waitall(false)
@@ -870,7 +874,9 @@ function get(ar::AsyncResult)
     all(x -> isa(x, AbstractArray), results) ? collect(Iterators.flatten(results)) : results
 end
 
-function torc_map_async(func, iterables...; chunksize::Union{UInt,Nothing} = nothing, args = (), callback = nothing, kwargs...)
+function torc_map_async(func, iterables...; chunksize::Union{UInt,Nothing} = nothing, qid = -1, 
+                        counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
+                        callback = nothing, args::Tuple = (), kwargs...)
     items = zip(iterables...) 
 
     chunksize = something(chunksize, max(cld(length(iterables[1]), ctx.num_procs * TORC_NUM_WORKERS), 1))
@@ -878,10 +884,11 @@ function torc_map_async(func, iterables...; chunksize::Union{UInt,Nothing} = not
     _wrapper = x -> func(x..., args...; kwargs...)
 
     futures = if chunksize == 1
-        [submit(_wrapper, x) for x in items]
+        [submit(_wrapper, x; qid = qid, counted = counted, forced_node = forced_node, priority = priority) for x in items]
     else
         _ch_wrapper = ch -> [_wrapper(x) for x in ch]
-        [submit(_ch_wrapper, ch) for ch in Iterators.partition(items, chunksize)]
+        [submit(_ch_wrapper, ch; qid = qid, counted = counted, forced_node = forced_node, priority = priority) 
+                for ch in Iterators.partition(items, chunksize)]
     end
 
     if !isnothing(callback)
@@ -899,7 +906,9 @@ function torc_map_async(func, iterables...; chunksize::Union{UInt,Nothing} = not
 
 end
 
-function torc_starmap_async(func, iterable; chunksize::Union{UInt,Nothing} = nothing, args = (), callback = nothing, kwargs...)
+function torc_starmap_async(func, iterable; chunksize::Union{UInt,Nothing} = nothing, qid = -1, 
+                            counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
+                            callback = nothing, args::Tuple = (), kwargs...)
     items = iterable 
 
     chunksize = something(chunksize, max(cld(length(items), ctx.num_procs * TORC_NUM_WORKERS), 1))
@@ -907,10 +916,11 @@ function torc_starmap_async(func, iterable; chunksize::Union{UInt,Nothing} = not
     _wrapper = x -> func(x..., args...; kwargs...)
 
     futures = if chunksize == 1
-        [submit(_wrapper, x) for x in items]
+        [submit(_wrapper, x; qid = qid, counted = counted, forced_node = forced_node, priority = priority) for x in items]
     else
         _ch_wrapper = ch -> [_wrapper(x) for x in ch]
-       [submit(_ch_wrapper, ch) for ch in Iterators.partition(items, chunksize)]
+       [submit(_ch_wrapper, ch; qid = qid, counted = counted, forced_node = forced_node, priority = priority) 
+                for ch in Iterators.partition(items, chunksize)]
     end
 
     if !isnothing(callback)
@@ -928,7 +938,9 @@ function torc_starmap_async(func, iterable; chunksize::Union{UInt,Nothing} = not
 
 end
 
-function torc_reduce(func, data; chunksize::Union{UInt,Nothing} = nothing, direction = :column, mode = "1d", args = (), kwargs...)
+function torc_reduce(func, data; chunksize::Union{UInt,Nothing} = nothing, direction = :column, mode = "1d", qid = -1, 
+                     counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
+                     args::Tuple = (), kwargs...)
     # performs associative reductions. supports 1D/2D (2D: supported only for matrices) reductions on vectors or matrices (row-wise or column-wise)
     # (producing scalars or vectors) (see test7.jl)
     mode == "2d" && isa(data, AbstractVector) && throw(ArgumentError("2D reduction requires a matrix."))
@@ -983,7 +995,7 @@ function torc_reduce(func, data; chunksize::Union{UInt,Nothing} = nothing, direc
             @views chunks = [current[:, i:min(i+chunksize-1, len)] for i in 1:chunksize:len]
         end
 
-        futures = submit.(local_reduce, chunks)
+        futures = submit.(local_reduce, chunks; qid = qid, counted = counted, forced_node = forced_node, priority = priority)
         _waitall(false)
         partials = result.(futures)
 
@@ -999,7 +1011,7 @@ function torc_reduce(func, data; chunksize::Union{UInt,Nothing} = nothing, direc
     if mode == "2d"
         while length(res) > chunksize
             chunks = [@view res[i:min(i+chunksize-1, length(res))] for i in 1:chunksize:length(res)]
-            futures = submit.(local_reduce, chunks)
+            futures = submit.(local_reduce, chunks; qid = qid, counted = counted, forced_node = forced_node, priority = priority)
             _waitall(false)
             res = result.(futures)
         end
@@ -1009,16 +1021,22 @@ function torc_reduce(func, data; chunksize::Union{UInt,Nothing} = nothing, direc
     return res
 end
 
-function torc_mapReduce(map_func, reduce_func, iterables...; chunksize::Union{UInt,Nothing} = nothing, args = (), kwargs...)
+function torc_mapReduce(map_func, reduce_func, iterables...; chunksize::Union{UInt,Nothing} = nothing, qid = -1, 
+                            counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
+                            args::Tuple = (), kwargs...)
     chunksize = something(chunksize, max(cld(length(iterables[1]), ctx.num_procs * TORC_NUM_WORKERS), 1))
 
     # 1 -> map
-    map_items = torc_map(map_func, iterables...; chunksize = chunksize, args = args, kwargs...)
+    map_items = torc_map(map_func, iterables...; chunksize = chunksize, qid = qid, counted = counted, forced_node = forced_node,
+                         priority = priority, args = args, kwargs...)
     # 2 -> reduce
-    torc_reduce(reduce_func, map_items; chunksize = chunksize, args = args, kwargs...)
+    torc_reduce(reduce_func, map_items; chunksize = chunksize, qid = qid, counted = counted, forced_node = forced_node,
+                priority = priority, args = args, kwargs...)
 end
 
-function torc_filter(func, iterables...; chunksize::Union{UInt,Nothing} = nothing, args = (), kwargs...)
+function torc_filter(func, iterables...; chunksize::Union{UInt,Nothing} = nothing,  qid = -1, 
+                            counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
+                            args::Tuple = (), kwargs...)
     items = zip(iterables...)
     _type = typeof(iterables[1])
     _constr = _type <: AbstractArray ? collect : _type
@@ -1028,8 +1046,9 @@ function torc_filter(func, iterables...; chunksize::Union{UInt,Nothing} = nothin
     _wrapper = chunksize == 1 ? (x -> func(x..., args...; kwargs...) ? x : nothing) :
         (ch -> begin out = Any[]; for x in ch func(x..., args...; kwargs...) && push!(out, x); end; out end)
 
-    futures = chunksize == 1 ? [submit(_wrapper, x) for x in items] :
-                              [submit(_wrapper, ch) for ch in Iterators.partition(items, chunksize)]
+    futures = chunksize == 1 ? [submit(_wrapper, x; qid = qid, counted = counted, forced_node = forced_node, priority = priority) for x in items] :
+                               [submit(_wrapper, ch; qid = qid, counted = counted, forced_node = forced_node, priority = priority) 
+                                        for ch in Iterators.partition(items, chunksize)]
                 
     _waitall(false)
 
@@ -1037,8 +1056,9 @@ function torc_filter(func, iterables...; chunksize::Union{UInt,Nothing} = nothin
     _constr(chunksize == 1 ? filter(!isnothing, results) : vcat(results...))
 end
 
-function torc_mapPairs(func::Function, xs::AbstractVector, ys::AbstractVector; 
-    chunksize::Union{UInt,Nothing} = nothing, args::Tuple = (), kwargs...)
+function torc_mapPairs(func::Function, xs::AbstractVector, ys::AbstractVector; chunksize::Union{UInt,Nothing} = nothing,
+    qid = -1, counted::Bool = true, forced_node::Bool = false, 
+    priority::TaskPriorityLevel = TaskPriority.low, args::Tuple = (), kwargs...)
     nx, ny = length(xs), length(ys)
     results = Array{Any}(undef, nx, ny)
 
@@ -1047,7 +1067,8 @@ function torc_mapPairs(func::Function, xs::AbstractVector, ys::AbstractVector;
     idx_pairs = Iterators.product(1:nx, 1:ny)
     chunks = chunksize == 1 ? [(i,) for i in idx_pairs] : Iterators.partition(idx_pairs, chunksize)
 
-    futures = [submit(ch -> [func(xs[i], ys[j], args...; kwargs...) for (i,j) in ch], ch) for ch in chunks]
+    futures = [submit(ch -> [func(xs[i], ys[j], args...; kwargs...) for (i,j) in ch], ch; qid = qid, 
+                      counted = counted, forced_node = forced_node, priority = priority) for ch in chunks]
     _waitall(false)
 
     for (val, (i,j)) in zip(Iterators.flatten(result.(futures)), idx_pairs)
@@ -1058,18 +1079,22 @@ function torc_mapPairs(func::Function, xs::AbstractVector, ys::AbstractVector;
 end
 
 function torc_mapPairsReduce(map_func::Function, reduce_func::Function, xs::AbstractVector, ys::AbstractVector; chunksize::Union{UInt,Nothing} = nothing, 
-                            direction::Symbol = :column, mode::String = "1d", args::Tuple = (), kwargs...)
+                            direction::Symbol = :column, mode::String = "1d", qid = -1, counted::Bool = true, forced_node::Bool = false, 
+                            priority::TaskPriorityLevel = TaskPriority.low, args::Tuple = (), kwargs...)
 
     chunksize = something(chunksize, max(cld(length(xs), ctx.num_procs * TORC_NUM_WORKERS), 1))
     
     # 1 -> pairs from map
-    mapPair_mat = torc_mapPairs(map_func, xs, ys; chunksize = chunksize, args = args, kwargs...)
+    mapPair_mat = torc_mapPairs(map_func, xs, ys; chunksize = chunksize, qid = qid, counted = counted,
+                                forced_node = forced_node, priority = priority, args = args, kwargs...)
     # 2 -> reduce
-    torc_reduce(reduce_func, mapPair_mat; chunksize = chunksize, direction = direction, mode = mode, args = args, kwargs...)
+    torc_reduce(reduce_func, mapPair_mat; chunksize = chunksize, direction = direction, mode = mode, qid = qid, counted = counted,
+                forced_node = forced_node, priority = priority, args = args, kwargs...)
 end
 
 function torc_scan(func::Function, data::Vector{T}; chunksize::Union{UInt,Nothing} = nothing, mode::String = "inclusive", 
-                   identity = nothing, args::Tuple = (), kwargs...) where T
+                   identity = nothing, qid = -1, counted::Bool = true, forced_node::Bool = false, 
+                   priority::TaskPriorityLevel = TaskPriority.low, args::Tuple = (), kwargs...) where T
 
     ndim = length(data)
     chunksize = something(chunksize, max(cld(ndim, ctx.num_procs * TORC_NUM_WORKERS), 1))
@@ -1093,7 +1118,8 @@ function torc_scan(func::Function, data::Vector{T}; chunksize::Union{UInt,Nothin
     
     _wrapper_prefix = x -> prefix_chunk(x, args...; kwargs...)
     
-    futures = [submit(_wrapper_prefix, ch) for ch in Iterators.partition(data, chunksize)]
+    futures = [submit(_wrapper_prefix, ch; qid = qid, counted = counted, forced_node = forced_node, priority = priority) 
+               for ch in Iterators.partition(data, chunksize)]
     _waitall(false)
     
     chunk_pref = [result(f) for f in futures]
@@ -1114,7 +1140,8 @@ function torc_scan(func::Function, data::Vector{T}; chunksize::Union{UInt,Nothin
 
     _wrapper_reduce = (x, offset) -> _reduce_chunks(x, offset, args...; kwargs...)
     
-    futures = [submit(_wrapper_reduce, ch, off) for (ch, off) in zip(chunk_pref, _offsets)]
+    futures = [submit(_wrapper_reduce, ch, off; qid = qid, counted = counted, forced_node = forced_node, priority = priority)
+               for (ch, off) in zip(chunk_pref, _offsets)]
     _waitall(false)
     
     results = [result(t) for t in futures]
