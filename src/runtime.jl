@@ -60,7 +60,6 @@ const torc_tls_id = fill(Int(-1), Threads.nthreads()) # maps the os-level thread
 const torc_tls_curr_task = [Ref{Dict{Symbol, Any}}() for _ in 1:TORC_NUM_WORKERS]
 
 const torc_queue = [ConcurrentQueue{Union{Dict{Symbol, Any}, Nothing}}() for _ in 1:(TORC_QUEUE_LEVELS)] 
-const torc_suspended_tasks = Vector{Dict{Symbol, Any}}()
 
 const torc_executed = Threads.Atomic{UInt}(0) 
 const torc_created = Threads.Atomic{UInt}(0)
