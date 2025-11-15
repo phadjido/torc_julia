@@ -60,6 +60,7 @@ const torc_tls_id = fill(Int(-1), Threads.nthreads()) # maps the os-level thread
 const torc_tls_curr_task = [Ref{Dict{Symbol, Any}}() for _ in 1:TORC_NUM_WORKERS]
 
 const torc_queue = [ConcurrentQueue{Union{Dict{Symbol, Any}, Nothing}}() for _ in 1:(TORC_QUEUE_LEVELS)] 
+const torc_suspended_tasks = Vector{Dict{Symbol, Any}}()
 
 const torc_executed = Threads.Atomic{UInt}(0) 
 const torc_created = Threads.Atomic{UInt}(0)
@@ -75,6 +76,7 @@ const torc_max_queue_depth = Threads.Atomic{UInt}(0)
 const server_thread_lock = Threads.Event(true) 
 
 const completed_tasks_lock = Threads.SpinLock()
+const dependent_tasks_lock = Threads.SpinLock()
 
 @inline function _torc_tls_get_id()
     torc_tls_id[Threads.threadid()]
@@ -154,11 +156,7 @@ function Base.finalize(task::TorcTask)
     empty!(task.desc) 
 end
 
-@enum TaskState begin
-    pending      
-    running     
-    completed    
-end
+@enum TaskState pending running completed
 
 struct TaskPriorityLevel
     level::Symbol
@@ -264,9 +262,15 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback::Boo
     task_f = TorcTask(task); task[:myfuture] = UInt(pointer_from_objref(task_f))
     push!(node_created_tasks, task_f)
 
-    ctx.rank == qid ? enqueue(task[:level], task) : begin
-        task[:type] = "enqueue"
-        MPI_mod.send(task, ctx.comm; dest = qid, tag = TORC_SERVER_TAG)
+    _has_dependencies = _capture_args_deps(task)
+
+    if !_has_dependencies
+        ctx.rank == qid ? enqueue(task[:level], task) : begin
+            task[:type] = "enqueue"
+            MPI_mod.send(task, ctx.comm; dest = qid, tag = TORC_SERVER_TAG)
+        end
+    else
+        task[:qid] = qid
     end
 
     task_f
@@ -284,6 +288,7 @@ function create_task(f::Function, callback::Union{Function, Nothing}, async_call
         :counted => counted,
         :deps => Threads.Atomic{UInt}(0),
         :completed => Vector{Dict{Symbol, Any}}(),
+        :dependent => Vector{Dict{Symbol, Any}}(),
         :homenode => ctx.rank,
         :parent => UInt(pointer_from_objref(parent))  ,
         :level => min(parent[:level] + 1, TORC_QUEUE_LEVELS),
@@ -381,6 +386,16 @@ function handle_completed_task(task)
             !isnothing(native_task[:callback]) ? exec_task_callback(native_task) : nothing
 
             native_task[:state] = completed
+
+            for task in native_task[:dependent]
+                Threads.atomic_sub!(task[:deps], UInt(1))
+
+                if task[:deps][] == 0
+                    ctx.rank == task[:qid] ? enqueue(task[:level], task) : begin
+                                task[:type] = "enqueue"; MPI_mod.send(task, ctx.comm; dest = task[:qid], tag = TORC_SERVER_TAG)
+                            end
+                end
+            end
         
         else
             parent = unsafe_pointer_to_objref(Ptr{UInt}(task[:parent])) 
@@ -392,6 +407,16 @@ function handle_completed_task(task)
             !isnothing(task[:callback]) ? exec_task_callback(task) : nothing
 
             task[:state] = completed
+
+            for task in task[:dependent]
+                Threads.atomic_sub!(task[:deps], UInt(1))
+
+                if task[:deps][] == 0
+                    ctx.rank == task[:qid] ? enqueue(task[:level], task) : begin
+                                task[:type] = "enqueue"; MPI_mod.send(task, ctx.comm; dest = task[:qid], tag = TORC_SERVER_TAG)
+                            end
+                end
+            end
         end
 
     else
@@ -473,6 +498,16 @@ function server_thread()
                 _capture_time_stats(native_task[:submit_t], native_task[:start_t], native_task[:end_t])
                 
                 !isnothing(native_task[:callback]) ? exec_task_callback(task) : nothing
+
+                for task in native_task[:dependent]
+                    Threads.atomic_sub!(task[:deps], UInt(1))
+                    
+                    if task[:deps][] == 0
+                        ctx.rank == task[:qid] ? enqueue(task[:level], task) : begin
+                                    task[:type] = "enqueue"; MPI_mod.send(task, ctx.comm; dest = task[:qid], tag = TORC_SERVER_TAG)
+                                end
+                    end
+                end
 
             end
 
@@ -725,6 +760,38 @@ function exec_task_callback(task)
     end
 
     nothing
+end
+
+function _capture_args_deps(task)
+    deps = UInt(0)
+    args = task[:args]
+
+    _scan(x) = begin
+        if x isa Number || x isa String || x === nothing
+            return
+        end
+        
+        if x isa TorcTask
+            if x.desc[:state] != completed
+                deps += 1
+                lock(dependent_tasks_lock)
+                push!(x.desc[:dependent], task)
+                unlock(dependent_tasks_lock)
+                Threads.atomic_add!(task[:deps], UInt(1))
+            end
+        elseif x isa AbstractArray || x isa Tuple
+            foreach(_scan, x)  
+        elseif x isa AbstractDict
+            foreach(_scan, values(x))
+        elseif isstruct(x)
+            foreach(_scan, (getfield(x, f) for f in fieldnames(typeof(x))))
+        end
+
+    end
+
+    _scan(args)
+    
+    deps > 0
 end
 
 function _agg_time_stats(pending_q::ConcurrentQueue{UInt}, exec_q::ConcurrentQueue{UInt})
