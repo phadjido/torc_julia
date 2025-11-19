@@ -61,6 +61,8 @@ const torc_tls_curr_task = [Ref{Dict{Symbol, Any}}() for _ in 1:TORC_NUM_WORKERS
 
 const torc_queue = [ConcurrentQueue{Union{Dict{Symbol, Any}, Nothing}}() for _ in 1:(TORC_QUEUE_LEVELS)] 
 
+const torc_tasks_args = Dict{UInt, Dict{Symbol, Any}}()
+
 const torc_executed = Threads.Atomic{UInt}(0) 
 const torc_created = Threads.Atomic{UInt}(0)
 const torc_stolen = Ref{UInt}(0) 
@@ -74,6 +76,7 @@ const torc_max_queue_depth = Threads.Atomic{UInt}(0)
 # which is necessary because the event will be waited on twice (initialization && finalization)
 const server_thread_lock = Threads.Event(true) 
 
+const tasks_args_lock = Threads.SpinLock()
 const completed_tasks_lock = Threads.SpinLock()
 const dependent_tasks_lock = Threads.SpinLock()
 
@@ -266,7 +269,16 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback::Boo
     if !_has_dependencies
         ctx.rank == qid ? enqueue(task[:level], task) : begin
             task[:type] = "enqueue"
-            MPI_mod.send(task, ctx.comm; dest = qid, tag = TORC_SERVER_TAG)
+            TORC_STEALING_ENABLED[] ? begin
+                _lw_task = Dict(:type => task[:type], :mytask => task[:mytask],
+                            :level => task[:level], :forced_node => task[:forced_node],
+                            :homenode => task[:homenode], :priority => task[:priority], :counted => task[:counted]) 
+                
+                lock(tasks_args_lock);  torc_tasks_args[task[:mytask]] = task; unlock(tasks_args_lock)
+
+                MPI_mod.send(_lw_task, ctx.comm; dest = qid, tag = TORC_SERVER_TAG) 
+            
+            end : MPI_mod.send(task, ctx.comm; dest = qid, tag = TORC_SERVER_TAG)
         end
     else
         task[:qid] = qid
@@ -344,6 +356,29 @@ function worker(torc_id)
         end
 
         ctx.num_procs > 1 ? sleep(TORC_TASK_YIELDTIME) : nothing
+        if !haskey(task, :args)
+            task = task[:homenode] == ctx.rank ? begin
+                is_stolen = task[:type] == "stolen"
+                lock(tasks_args_lock) do
+                    task = pop!(torc_tasks_args, task[:mytask], nothing)
+                    task[:type] = is_stolen ? "stolen" : task[:type]
+                    task
+                end
+            end : begin
+                _args_msg = Dict(:type => "args", :mytask => task[:mytask], :stolen => task[:type] == "stolen", :worker => Threads.threadid())
+                MPI_mod.send(_args_msg, ctx.comm; dest = task[:homenode], tag = TORC_SERVER_TAG)
+                
+                flag = false
+                while !flag
+                    flag = MPI_mod.Iprobe(ctx.comm; source = task[:homenode], tag = Threads.threadid() * TORC_RESPONSE_BASE + TORC_ARGS_RESPONSE_TAG)
+                    flag || sleep(TORC_WORKER_YIELDTIME)
+                end
+               
+                MPI_mod.recv(ctx.comm; source = task[:homenode], tag = Threads.threadid() * TORC_RESPONSE_BASE + TORC_ARGS_RESPONSE_TAG)
+            end
+        end
+    
+        
         task[:start_t] = time_ns()
         work(task)
     end
@@ -353,6 +388,7 @@ function work(task)
     _torc_tls_set_curr_task(task)
 
     task[:state] = running; func = task[:f]; args = task[:args]; kwargs = task[:kwargs] 
+
     y = func(args...;  kwargs...) # unpacking of args into individual args
     
     # phadjido performs a deepcopy here. I consider this unnecessary because node_created_tasks
@@ -391,8 +427,18 @@ function handle_completed_task(task)
 
                 if task[:deps][] == 0
                     ctx.rank == task[:qid] ? enqueue(task[:level], task) : begin
-                                task[:type] = "enqueue"; MPI_mod.send(task, ctx.comm; dest = task[:qid], tag = TORC_SERVER_TAG)
-                            end
+                        task[:type] = "enqueue"
+                        TORC_STEALING_ENABLED[] ? begin
+                            _lw_task = Dict(:type => task[:type], :mytask => task[:mytask],
+                                        :level => task[:level], :forced_node => task[:forced_node],
+                                        :homenode => task[:homenode], :priority => task[:priority], :counted => task[:counted]) 
+                            
+                            lock(tasks_args_lock);  torc_tasks_args[task[:mytask]] = task; unlock(tasks_args_lock)
+
+                        MPI_mod.send(_lw_task, ctx.comm; dest = task[:qid], tag = TORC_SERVER_TAG) 
+                        
+                        end : MPI_mod.send(task, ctx.comm; dest = task[:qid], tag = TORC_SERVER_TAG)
+                    end
                 end
             end
         
@@ -412,8 +458,18 @@ function handle_completed_task(task)
 
                 if task[:deps][] == 0
                     ctx.rank == task[:qid] ? enqueue(task[:level], task) : begin
-                                task[:type] = "enqueue"; MPI_mod.send(task, ctx.comm; dest = task[:qid], tag = TORC_SERVER_TAG)
-                            end
+                        task[:type] = "enqueue"
+                        TORC_STEALING_ENABLED[] ? begin
+                            _lw_task = Dict(:type => task[:type], :mytask => task[:mytask],
+                                        :level => task[:level], :forced_node => task[:forced_node],
+                                        :homenode => task[:homenode], :priority => task[:priority], :counted => task[:counted]) 
+                            
+                            lock(tasks_args_lock);  torc_tasks_args[task[:mytask]] = task; unlock(tasks_args_lock)
+
+                            MPI_mod.send(_lw_task, ctx.comm; dest = task[:qid], tag = TORC_SERVER_TAG) 
+                        
+                        end : MPI_mod.send(task, ctx.comm; dest = task[:qid], tag = TORC_SERVER_TAG)
+                    end
                 end
             end
         end
@@ -431,7 +487,7 @@ function handle_completed_task(task)
 end
 
 function steal()
-    task = Dict(:type => "nowork"); request = Dict(:type => "steal")
+    task = Dict(:type => "nowork"); request = Dict(:type => "steal", :worker => Threads.threadid())
     for node in filter(x -> x != ctx.rank, 0:ctx.num_procs - 1)
         torc_terminate_flag && return task
 
@@ -439,11 +495,11 @@ function steal()
 
         flag = false
         while !flag
-            flag = MPI_mod.Iprobe(ctx.comm; source = node, tag = TORC_STEAL_RESPONSE_TAG)
+            flag = MPI_mod.Iprobe(ctx.comm; source = node, tag = request[:worker] * TORC_RESPONSE_BASE + TORC_STEAL_RESPONSE_TAG)
             flag || sleep(TORC_WORKER_YIELDTIME)
         end
 
-        response = MPI_mod.recv(ctx.comm; source = node, tag = TORC_STEAL_RESPONSE_TAG)
+        response = MPI_mod.recv(ctx.comm; source = node, tag = request[:worker] * TORC_RESPONSE_BASE + TORC_STEAL_RESPONSE_TAG)
 
         response[:type] == "nowork" || return response
     end
@@ -485,6 +541,14 @@ function server_thread()
 
             end
 
+            "args" => begin
+                task_args = lock(tasks_args_lock) do
+                    pop!(torc_tasks_args, task[:mytask], nothing)
+                end
+                task_args[:type] = task[:stolen] ? "stolen" : task_args[:type]
+                MPI_mod.send(task_args, ctx.comm; dest = status.source, tag = task[:worker] * TORC_RESPONSE_BASE + TORC_ARGS_RESPONSE_TAG)
+            end
+
             "answer" => begin
                 # phadjido performs deepcopy here (task[:mytask]) as well. I think it's unnecessary for the same reason as above
                 native_task = unsafe_pointer_to_objref(Ptr{UInt}(task[:mytask]))
@@ -503,28 +567,40 @@ function server_thread()
                     
                     if task[:deps][] == 0
                         ctx.rank == task[:qid] ? enqueue(task[:level], task) : begin
-                                    task[:type] = "enqueue"; MPI_mod.send(task, ctx.comm; dest = task[:qid], tag = TORC_SERVER_TAG)
-                                end
+                            task[:type] = "enqueue"
+                            TORC_STEALING_ENABLED[] ? begin
+                                _lw_task = Dict(:type => task[:type], :mytask => task[:mytask],
+                                            :level => task[:level], :forced_node => task[:forced_node],
+                                            :homenode => task[:homenode], :priority => task[:priority], :counted => task[:counted]) 
+                                
+                                lock(tasks_args_lock);  torc_tasks_args[task[:mytask]] = task; unlock(tasks_args_lock)
+
+                                MPI_mod.send(_lw_task, ctx.comm; dest = task[:qid], tag = TORC_SERVER_TAG) 
+                            
+                            end : MPI_mod.send(task, ctx.comm; dest = task[:qid], tag = TORC_SERVER_TAG)
+                        end
                     end
                 end
 
             end
 
             "steal" => begin
-                task = dequeue_steal()
+                worker = task[:worker]; task = dequeue_steal()
                 # `task === nothing` means we popped the `nothing` marker that signals “no work”
                 # to one of this node's workers. If we don't put it back, that worker will never
                 # get the signal and will block, causing a deadlock during 
+
                 t = isnothing(task) ? (enqueue(UInt(1), nothing); Dict(:type => "nowork")) :
                 begin
                     task[:type] = isempty(task) ? "nowork" : "stolen"
                     if task[:type] == "stolen" && task[:counted]
                         torc_stolen[] += 1
                     end
+                    
                     task
                 end
 
-                MPI_mod.send(t, ctx.comm; dest = status.source, tag = TORC_STEAL_RESPONSE_TAG)
+                MPI_mod.send(t, ctx.comm; dest = status.source, tag = worker * TORC_RESPONSE_BASE + TORC_STEAL_RESPONSE_TAG)
                 
             end
 
@@ -625,6 +701,28 @@ function wait_tasks_scheduler_loop()
         end
 
         ctx.num_procs > 1 ? sleep(TORC_TASK_YIELDTIME) : nothing
+        if !haskey(task, :args)
+            task = task[:homenode] == ctx.rank ? begin
+                is_stolen = task[:type] == "stolen"
+                lock(tasks_args_lock) do
+                    task = pop!(torc_tasks_args, task[:mytask], nothing)
+                    task[:type] = is_stolen ? "stolen" : task[:type]
+                    task
+                end
+            end : begin
+                _args_msg = Dict(:type => "args", :mytask => task[:mytask], :stolen => task[:type] == "stolen", :worker => Threads.threadid())
+                MPI_mod.send(_args_msg, ctx.comm; dest = task[:homenode], tag = TORC_SERVER_TAG)
+            
+                flag = false
+                while !flag
+                    flag = MPI_mod.Iprobe(ctx.comm; source = task[:homenode], tag = Threads.threadid() * TORC_RESPONSE_BASE + TORC_ARGS_RESPONSE_TAG)
+                    flag || sleep(TORC_WORKER_YIELDTIME)
+                end
+                
+                MPI_mod.recv(ctx.comm; source = task[:homenode], tag = Threads.threadid() * TORC_RESPONSE_BASE + TORC_ARGS_RESPONSE_TAG)
+            end
+        end
+        
         task[:start_t] = time_ns()
         work(task)
     end
@@ -782,7 +880,7 @@ function _capture_args_deps(task)
             foreach(_scan, x)  
         elseif x isa AbstractDict
             foreach(_scan, values(x))
-        elseif isstruct(x)
+        elseif isstructtype(typeof(x))
             foreach(_scan, (getfield(x, f) for f in fieldnames(typeof(x))))
         end
 
