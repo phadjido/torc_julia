@@ -25,6 +25,7 @@ function independent_task_func(i)
 end
 
 function main()
+    torcjulia.enable_stealing()
     Random.seed!(150)
     num_priority_tasks = 25
     num_independent_tasks = 15

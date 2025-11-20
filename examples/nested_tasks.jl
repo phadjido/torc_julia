@@ -1,4 +1,4 @@
-include("../torc/src/torc.jl")
+include("../src/torcjulia.jl")
 import .torcjulia
 
 function fib(n::UInt64)
@@ -26,7 +26,6 @@ function fib(n::UInt64)
 end
 
 function main() 
-    # torcjulia.enable_stealing()
     n = UInt64(45)
     start_time = time_ns() * 1e-9
     result = fib(n)
