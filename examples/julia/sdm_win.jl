@@ -2,7 +2,7 @@
 # allocates a shared array, initializes it on node 0 and submits
 # num_nodes tasks (one per node). Waits for all tasks to finish, then prints the final updated (shared) array
 
-include("../src/torcjulia.jl")
+include("../../src/torcjulia.jl")
 import .torcjulia
 
 function _op(x; A)

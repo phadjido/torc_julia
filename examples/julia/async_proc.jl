@@ -1,4 +1,4 @@
-include("../src/torcjulia.jl")
+include("../../src/torcjulia.jl")
 import .torcjulia
 
 function combine_values(a, b)
