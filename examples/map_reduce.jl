@@ -1,4 +1,4 @@
-include("../torc/src/torc.jl")
+include("../src/torcjulia.jl")
 import .torcjulia
 
 @inline function square_(x::T)::T where {T<:Number}
