@@ -10,7 +10,11 @@ function main()
     win, arr_local = MPI.Win_allocate_shared(Array{Float64}, (rank == 0 ? size : 0,), comm)
 
     if rank != 0
-        arr_local = MPI.Win_shared_query(Array{Float64}, (size,), win; rank = 0)
+        arr_local = MPI.Win_shared_query(Array{Float64}, (size,), win; rank = 0) # high-level approach
+
+        # low-level approach
+        # _, _, ptr = MPI.Win_shared_query(win, 0)
+        # arr_local = unsafe_wrap(Array{Float64}, Ptr{Float64}(ptr), (size,); own = false) 
     end
 
     MPI.Barrier(comm)
