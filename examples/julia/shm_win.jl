@@ -12,7 +12,7 @@ end
 
 function main()
     N = torcjulia.num_nodes()
-    A = torcjulia.sdm_alloc((Int(N),), Int)
+    A = torcjulia.shm_alloc((Int(N),), Int)
 
     if torcjulia.node_id() == 0
         for i in 1:N

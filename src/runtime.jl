@@ -785,7 +785,7 @@ end
 
 function _capture_args_deps(task)
     deps = UInt(0)
-    args = task[:args]
+    args = task[:args]; kwargs = task[:kwargs]
 
     _scan(x) = begin
         if x isa Number || x isa String || x isa Type || x === nothing
@@ -793,7 +793,7 @@ function _capture_args_deps(task)
         end
         
         if x isa TorcTask
-            if x.desc[:state] != completed
+            if x.desc[:state] != :completed
                 deps += 1
                 lock(dependent_tasks_lock)
                 push!(x.desc[:dependent], task)
@@ -807,10 +807,9 @@ function _capture_args_deps(task)
         elseif isstructtype(typeof(x))
             foreach(_scan, (getfield(x, f) for f in fieldnames(typeof(x))))
         end
-
     end
 
-    _scan(args)
+    _scan(args); _scan(values(kwargs))
     
     deps > 0
 end
@@ -1292,7 +1291,7 @@ function torc_scan(func::Function, data::Vector{T}; chunksize::Union{UInt,Nothin
 
 end
 
-function sdm_alloc(dim::Tuple{Vararg{Int}}, T::Type)
+function shm_alloc(dim::Tuple{Vararg{Int}}, T::Type)
     for rank in filter(r -> r != ctx.rank, 0:(ctx.num_procs - 1))
         submit(_alloc_shared_memwin, dim, T, ctx.rank; qid = rank, forced_node = true, counted = false)
     end

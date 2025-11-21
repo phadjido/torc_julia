@@ -1,7 +1,7 @@
 # Demo: testing (same level) task dependencies in torcjulia
 # Tasks that take the result of another task as argument suspend until the dependency completes
 
-include("../src/torcjulia.jl")
+include("../../src/torcjulia.jl")
 import .torcjulia
 
 function task_1()

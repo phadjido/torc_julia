@@ -15,7 +15,7 @@ end
 
 function main()
     Nrow = torcjulia.num_nodes(); Ncol = 3  
-    A = torcjulia.sdm_alloc((Int(Nrow), Ncol), Int)
+    A = torcjulia.shm_alloc((Int(Nrow), Ncol), Int)
 
     if torcjulia.node_id() == 0
         for i in 1:Nrow, j in 1:Ncol

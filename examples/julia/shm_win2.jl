@@ -19,7 +19,7 @@ end
 
 function main()
     N = 1
-    A = torcjulia.sdm_alloc((N,), Int32)
+    A = torcjulia.shm_alloc((N,), Int32)
     println("Initial array: $A")
 
     if torcjulia.node_id() == 0
