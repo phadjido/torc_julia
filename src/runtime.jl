@@ -59,7 +59,7 @@ const TORC_NUM_WORKERS, TORC_USE_SERVER = ctx.num_procs == 1 ? (Threads.nthreads
 const torc_tls_id = fill(Int(-1), Threads.nthreads()) # maps the os-level thread IDs to the torc-assigned IDs
 const torc_tls_curr_task = [Ref{Dict{Symbol, Any}}() for _ in 1:TORC_NUM_WORKERS]
 
-const torc_sdm = Dict{UInt, Tuple{Any, MPI.Win}}() # SDM registry: maps shm ptr → (shared array, MPI window)
+const torc_sdm = Dict{UInt, Tuple{Any, MPI_mod.Win}}() # SDM registry: maps shm ptr → (shared array, MPI window)
 
 const torc_queue = [ConcurrentQueue{Union{Dict{Symbol, Any}, Nothing}}() for _ in 1:(TORC_QUEUE_LEVELS)] 
 
@@ -267,7 +267,7 @@ function submit(func, args...; qid = -1, callback = nothing, async_callback::Boo
     task_f = TorcTask(task); task[:myfuture] = UInt(pointer_from_objref(task_f))
     push!(node_created_tasks, task_f)
 
-    # identify task dependencies in args to enforce execution order | TODO: check also kwargs
+    # identify task dependencies in args to enforce execution order
     _has_dependencies = _capture_args_deps(task)
 
     if !_has_dependencies
@@ -1303,8 +1303,8 @@ function shm_alloc(dim::Tuple{Vararg{Int}}, T::Type)
 end
 
 function _alloc_shared_memwin(size::Tuple{Vararg{Int}}, type::Type, master::UInt)
-    win, arr = MPI.Win_allocate_shared(Array{type}, (ctx.rank == master ? size : (0,)), ctx.comm)
-    ctx.rank != master ? arr = MPI.Win_shared_query(Array{type}, size, win; rank = master) : nothing
+    win, arr = MPI_mod.Win_allocate_shared(Array{type}, (ctx.rank == master ? size : (0,)), ctx.comm)
+    ctx.rank != master ? arr = MPI_mod.Win_shared_query(Array{type}, size, win; rank = master) : nothing
 
     ptr = ctx.rank == master ? UInt(pointer_from_objref(arr)) : UInt(0)
     ptr = MPI_mod.bcast(ptr, ctx.comm; root = master)
@@ -1314,9 +1314,90 @@ function _alloc_shared_memwin(size::Tuple{Vararg{Int}}, type::Type, master::UInt
     arr
 end
 
-_reg_shared_mem(ptr::UInt, buffer, win::MPI.Win) = torc_sdm[ptr] = (buffer, win)
+_reg_shared_mem(ptr::UInt, buffer, win::MPI_mod.Win) = torc_sdm[ptr] = (buffer, win)
 
 _get_shared_mem(ptr::UInt) = haskey(torc_sdm, ptr) ? torc_sdm[ptr][1] : nothing
+
+struct WinSDM
+    win::MPI_mod.Win
+    owner::UInt
+    size::Int
+    T::DataType
+end
+
+function sdm_alloc(arr)
+    T = eltype(arr)
+    for rank in filter(r -> r != ctx.rank, 0:(ctx.num_procs - 1))
+        submit(_alloc_memwin, Vector{T}(undef, 0), ctx.rank;
+               qid = rank, forced_node = true, counted = false)
+    end
+    mem = _alloc_memwin(arr, ctx.rank)
+    _waitall(false)
+
+    mem
+end
+
+function _alloc_memwin(array, owner)
+    win = MPI_mod.Win_create(array, ctx.comm)
+    size = length(array)
+    size = MPI_mod.bcast(size, ctx.comm; root = owner)
+    WinSDM(win, owner, size, eltype(array))
+end
+
+Base.length(mem::WinSDM) = mem.size
+Base.size(mem::WinSDM) = (mem.size,)
+Base.eltype(mem::WinSDM) = mem.T
+
+function Base.getindex(mem::WinSDM, idx::Integer)
+    idx = Int(idx)
+    @assert 1 ≤ idx ≤ mem.size
+    buf = zeros(mem.T, 1)
+    MPI_mod.Win_lock(mem.win; rank = mem.owner, type = MPI_mod.LOCK_SHARED)
+    MPI_mod.Get!(buf, mem.win; rank = mem.owner, disp = idx - 1)
+    MPI_mod.Win_unlock(mem.win; rank = mem.owner)
+    buf[1]
+end
+
+function Base.getindex(mem::WinSDM, r::UnitRange{Int})
+    @assert first(r) ≥ 1 && last(r) ≤ mem.size
+    buf = zeros(mem.T, length(r))
+    MPI_mod.Win_lock(mem.win; rank = mem.owner, type = MPI_mod.LOCK_SHARED)
+    MPI_mod.Get!(buf, mem.win; rank = mem.owner, disp = first(r) - 1)
+    MPI_mod.Win_unlock(mem.win; rank = mem.owner)
+    buf
+end
+
+function Base.getindex(mem::WinSDM, ::Colon)
+    mem[1:mem.size]
+end
+
+function Base.setindex!(mem::WinSDM, val, idx::Integer)
+    idx = Int(idx)
+    @assert 1 ≤ idx ≤ mem.size
+    buf = [val]
+    MPI_mod.Win_lock(mem.win; rank = mem.owner, type = MPI_mod.LOCK_EXCLUSIVE)
+    MPI_mod.Put!(buf, mem.win; rank = mem.owner, disp = idx - 1)
+    MPI_mod.Win_unlock(mem.win; rank = mem.owner)
+end
+
+function Base.setindex!(mem::WinSDM, vals::AbstractVector, r::UnitRange{Int})
+    @assert first(r) ≥ 1 && last(r) ≤ mem.size
+    @assert length(vals) == length(r)
+    MPI_mod.Win_lock(mem.win; rank = mem.owner, type = MPI_mod.LOCK_EXCLUSIVE)
+    MPI_mod.Put!(vals, mem.win; rank = mem.owner, disp = first(r) - 1)
+    MPI_mod.Win_unlock(mem.owner, mem.win)
+end
+
+Base.setindex!(mem::WinSDM, vals::AbstractVector, ::Colon) = setindex!(mem, vals, 1:mem.size)
+
+function Base.copy(mem::WinSDM)
+    mem[:]
+end
+
+function Base.iterate(mem::WinSDM, i = 1)
+    i > mem.size && return nothing
+    (mem[i], i + 1)
+end
 
 function _enable_stealing_()
     # WARNING: deprecated (buggy)

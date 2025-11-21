@@ -3,10 +3,10 @@ module torcjulia
 include("runtime.jl")
 import .runtime: submit, result, input, torc_wait, torc_finalize, init,
                  launch, spmd, torc_map, torc_starmap, torc_reduce, torc_map_async,
-                 torc_mapReduce, ready, get, torc_filter, torc_starmap_async, torc_scan, shm_alloc,
+                 torc_mapReduce, ready, get, torc_filter, torc_starmap_async, torc_scan, shm_alloc, sdm_alloc,
                  torc_mapPairs, torc_mapPairsReduce, ctx, _torc_tls_get_id,
                  set_logger_level, _enable_stealing, TaskPriority, TORC_NUM_WORKERS
-export submit, result, input, torc_wait, start, set_logger_level, spmd, torc_map, torc_starmap, torc_scan, shm_alloc,
+export submit, result, input, torc_wait, start, set_logger_level, spmd, torc_map, torc_starmap, torc_scan, shm_alloc, sdm_alloc, 
        torc_reduce, ready, get, torc_map_async, torc_starmap_async, torc_mapReduce, torc_filter, torc_mapPairs, torc_mapPairsReduce, TaskPriority
 
 const node_id = () -> runtime.ctx.rank
