@@ -1,6 +1,8 @@
 #!/bin/bash
 set -e
 
+export JULIA_PROJECT="$(cd "$(dirname "$BASH_SOURCE")/.." && pwd)"
+
 SRC="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
 ARGODSM_DIR="$SRC/argodsm"
 BUILD_DIR="$ARGODSM_DIR/build"

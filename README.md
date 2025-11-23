@@ -27,3 +27,11 @@ Replace:
 * `<num_procs>`/`<num_threads>` with the desired procs_num/threads_num
 * `<project_name>` with the dir containing your `Project.toml`
 * `<example>.jl` with the example filename (e.g., `argo_dsm.jl`)
+
+---
+
+> [!IMPORTANT]
+> The `build.sh` script assumes that the Julia `Project.toml` is located **one folder above `argoDSM`**.
+
+> [!NOTE] 
+> If your `Project.toml` is located elsewhere, adjust the `JULIA_PROJECT` environment variable in `build.sh`
