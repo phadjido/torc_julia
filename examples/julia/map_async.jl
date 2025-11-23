@@ -1,4 +1,4 @@
-include("../src/torcjulia.jl")
+include("../../src/torcjulia.jl")
 import .torcjulia
 
 function fetch_data(id)
