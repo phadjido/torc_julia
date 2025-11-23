@@ -1,4 +1,4 @@
-include("../../src/torcjulia.jl")
+include(joinpath(@__DIR__, "..", "..", "src", "torcjulia.jl"))
 import .torcjulia
 
 function op_range(k; A, r)
