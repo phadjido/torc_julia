@@ -2,7 +2,7 @@
 # computes mean and std per column for z-score normalization (fitting)
 # distributes computation across row blocks using torcjulia (a pattern similar to Mneme)
 
-include("../src/torcjulia.jl")
+include(joinpath(@__DIR__, "..", "src", "torcjulia.jl"))
 import .torcjulia
 
 using Printf

@@ -2,7 +2,7 @@
 # allocates a 2D shared array, initializes it on node 0, submits tasks
 # to update individual rows, waits for completion, then prints the final array
 
-include("../../src/torcjulia.jl")
+include(joinpath(@__DIR__, "..", "..", "src", "torcjulia.jl"))
 import .torcjulia
 
 function _op_2d(A, row)

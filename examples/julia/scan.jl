@@ -1,4 +1,4 @@
-include("../src/torcjulia.jl")
+include(joinpath(@__DIR__, "..", "..", "src", "torcjulia.jl"))
 import .torcjulia
 
 @inline function _op(x::Int64, y::Int64; extra::Int64)::Int64
