@@ -1510,22 +1510,26 @@ _get_argo_dsmem(ptr::UInt) = haskey(torc_dsm, ptr) ? reshape(torc_dsm[ptr][1], t
 #     (mem[i], i + 1)
 # end
 
-function _enable_stealing_()
-    # WARNING: deprecated (buggy)
-    spmd(() -> (TORC_STEALING_ENABLED[] = true), counted = false)
-end
-
-function _disable_stealing_()
-     # WARNING: deprecated (buggy)
-    spmd(() -> (TORC_STEALING_ENABLED[] = false), counted = false)
-end
-
 function _enable_stealing()
+    # using `forced_node = true` ensures that TORC_STEALING_ENABLED is correctly updated 
+    # on each node individually, preventing race conditions where a worker thread on 
+    # a node (that has already set TORC_STEALING_ENABLED to true) steals one of the tasks
+    spmd(() -> (TORC_STEALING_ENABLED[] = true), counted = false, forced_node = true)
+end
+
+function _disable_stealing()
+    # using `forced_node = true` ensures that TORC_STEALING_ENABLED is correctly updated 
+    # on each node individually, preventing race conditions where a worker thread on 
+    # a node (that has already set TORC_STEALING_ENABLED to true) steals one of the tasks
+    spmd(() -> (TORC_STEALING_ENABLED[] = false), counted = false, forced_node = true)
+end
+
+function _enable_stealing_()
     TORC_STEALING_ENABLED[] = true
     foreach(node -> MPI_mod.send(Dict(:type => "enable_stealing"), ctx.comm; dest = node, tag = TORC_SERVER_TAG), 1:(ctx.num_procs - 1))
 end
 
-function _disable_stealing()
+function _disable_stealing_()
     TORC_STEALING_ENABLED[] = false
     foreach(node -> MPI_mod.send(Dict(:type => "disable_stealing"), ctx.comm; dest = node, tag = TORC_SERVER_TAG), 1:(ctx.num_procs - 1))
 end

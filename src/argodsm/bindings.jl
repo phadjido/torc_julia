@@ -57,7 +57,8 @@ function collective_alloc(bytes::Int)::Ptr{Cvoid}
     if ptr == C_NULL
         error("ArgoDSM collective allocation failed for $bytes bytes")
     end
-    return ptr
+    
+    ptr
 end
 
 end
