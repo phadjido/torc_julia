@@ -9,12 +9,12 @@ import .runtime: submit, result, input, torc_wait, torc_finalize, init,
 export submit, result, input, torc_wait, start, set_logger_level, spmd, torc_map, torc_starmap, torc_scan, shm_alloc,
        torc_reduce, ready, get, torc_map_async, torc_starmap_async, torc_mapReduce, torc_filter, torc_mapPairs, torc_mapPairsReduce, TaskPriority
 
-const node_id = () -> runtime.ctx.rank
-const num_nodes = () -> runtime.ctx.num_procs
+const node_id = () -> runtime.ctx[].rank
+const num_nodes = () -> runtime.ctx[].num_procs
 const num_local_workers = () -> runtime.TORC_NUM_WORKERS
-const num_workers = () -> runtime.ctx.num_procs * runtime.TORC_NUM_WORKERS
+const num_workers = () -> runtime.ctx[].num_procs * runtime.TORC_NUM_WORKERS
 const worker_local_id = () -> runtime._torc_tls_get_id()
-const worker_id = () -> runtime.ctx.rank * runtime.TORC_NUM_WORKERS + runtime._torc_tls_get_id()
+const worker_id = () -> runtime.ctx[].rank * runtime.TORC_NUM_WORKERS + runtime._torc_tls_get_id()
 
 enable_stealing() = (runtime._enable_stealing())
 disable_stealing() = (runtime._disable_stealing())
