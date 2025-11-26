@@ -7,7 +7,7 @@ end
 
 function main()
     a = collect(Int64, 1:2000)
-    chunksize = UInt64(100); extra = 4
+    chunksize = 100; extra = 4
 
     t0 = time_ns() * 1e-9
     result = torcjulia.torc_scan(_op, a; chunksize = chunksize, mode = "exclusive", extra = extra)

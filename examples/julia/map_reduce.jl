@@ -14,7 +14,7 @@ data = 1:5_000
 function main()
     t0 = time_ns() * 1e-9
 
-    result = torcjulia.torc_mapReduce(square_, reduce_, data; chunksize = UInt(500))
+    result = torcjulia.torc_mapReduce(square_, reduce_, data; chunksize = 500)
     elapsed = time_ns() * 1e-9 - t0
 
     print("result: ", result)

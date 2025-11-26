@@ -22,7 +22,7 @@ function main()
 
     println("initial shared array -> $A")
 
-    for i in 1:N
+    for i in 1:Int(N)
         torcjulia.submit(_op, i, A = A, qid = i-1, forced_node = true)
     end
 

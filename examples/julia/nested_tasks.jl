@@ -26,7 +26,7 @@ function fib(n::UInt64)
 end
 
 function main() 
-    n = UInt64(45)
+    n = UInt64(43)
     start_time = time_ns() * 1e-9
     result = fib(n)
     end_time = time_ns() * 1e-9

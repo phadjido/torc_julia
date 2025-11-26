@@ -14,8 +14,8 @@ function _op_2d(A, row)
 end
 
 function main()
-    Nrow = torcjulia.num_nodes(); Ncol = 3  
-    A = torcjulia.shm_alloc((Int(Nrow), Ncol), Int)
+    Nrow = Int(torcjulia.num_nodes()); Ncol = 3  
+    A = torcjulia.shm_alloc((Nrow, Ncol), Int)
 
     if torcjulia.node_id() == 0
         for i in 1:Nrow, j in 1:Ncol
@@ -26,7 +26,7 @@ function main()
     println("initial 2D shared array -> $A")
     
     for i in 1:Nrow
-        torcjulia.submit(_op_2d, A, i, qid = i-1, forced_node = true)
+        torcjulia.submit(_op_2d, A, i; qid = i-1, forced_node = true)
     end
 
     torcjulia.torc_wait()

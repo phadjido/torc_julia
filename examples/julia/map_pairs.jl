@@ -17,7 +17,7 @@ a = 1:1000; b = 100:-1:1
 function main()
     # torcjulia.enable_stealing()
     t0 = time_ns() * 1e-9
-    results = torcjulia.torc_mapPairs(g, a, b; chunksize = UInt(1000))
+    results = torcjulia.torc_mapPairs(g, a, b; chunksize = 1000)
     elapsed = time_ns() * 1e-9 - t0
     
     println("first 10 res elems of the 1st row: ", results[1, 1:10])

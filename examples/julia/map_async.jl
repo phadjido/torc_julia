@@ -52,7 +52,7 @@ function main()
     println("Fetch complete: $(length(fetched_data)) items\n")
     
     println("Processing data...")
-    process_ar = torcjulia.torc_map_async(process_data, fetched_data; chunksize = UInt(2),
+    process_ar = torcjulia.torc_map_async(process_data, fetched_data; chunksize = 2,
         callback = r -> println("✓ Process callback: $(length(r)) items processed"))
     
     println("Waiting for computations...")

@@ -46,7 +46,7 @@ function main()
     torcjulia.submit(bar, A, 1, 10000, qid = q, forced_node = true)
     torcjulia.torc_wait()
 
-    println("main: A => $A")
+    println("main: A => $(A[1])")
 end
 
 torcjulia.start(main)

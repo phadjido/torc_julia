@@ -21,7 +21,7 @@ function main()
         _op,
         mat;
         args = (2,),
-        chunksize = UInt(500),
+        chunksize = 500,
         direction = :column
     )
     end_time = time_ns() * 1e-9
@@ -33,7 +33,7 @@ function main()
         _op,
         mat;
         args = (2,),
-        chunksize = UInt(20),
+        chunksize = 20,
         direction = :row
     )
     end_time = time_ns() * 1e-9
@@ -45,7 +45,7 @@ function main()
         _op,
         mat;
         args = (2,),
-        chunksize = UInt(500),
+        chunksize = 500,
         direction = :column,
         mode = "2d"
     )
@@ -58,7 +58,7 @@ function main()
         _op,
         mat;
         args = (2,),
-        chunksize = UInt(20),
+        chunksize = 20,
         direction = :row,
         mode = "2d"
     )

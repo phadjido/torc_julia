@@ -148,7 +148,7 @@ function hooke_jeeves()
     args = [(i, nvars, chunk_sizes[i], _seed) for i in 1:ntasks]
     
     t0 = time_ns() * 1e-9
-    results = torcjulia.torc_starmap(_work, args; chunksize = UInt(1))
+    results = torcjulia.torc_starmap(_work, args; chunksize = 1)
     
     elapsed = time_ns() * 1e-9 - t0
 

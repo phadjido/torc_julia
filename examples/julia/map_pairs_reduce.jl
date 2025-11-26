@@ -20,7 +20,7 @@ function main()
     # torcjulia.enable_stealing()
     t0 = time_ns() * 1e-9
 
-    result = torcjulia.torc_mapPairsReduce(g, reduce_, a, b; chunksize = UInt(500))
+    result = torcjulia.torc_mapPairsReduce(g, reduce_, a, b; chunksize = 500)
 
     elapsed = time_ns() * 1e-9 - t0
 

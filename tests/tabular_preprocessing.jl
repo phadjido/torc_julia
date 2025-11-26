@@ -120,7 +120,7 @@ function main()
     torcjulia.enable_stealing()
     
     t0 = time()
-    res = torcjulia.torc_map(partial_fit, offsets; chunksize = UInt(1), args = (DATASET_FILEPATH, rows_per_block, NCOLS)) 
+    res = torcjulia.torc_map(partial_fit, offsets; chunksize = 1, args = (DATASET_FILEPATH, rows_per_block, NCOLS)) 
 
     elapsed = time() - t0
 
