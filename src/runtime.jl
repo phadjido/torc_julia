@@ -103,39 +103,39 @@ const server_thread_lock = Threads.Event(true)
 const completed_tasks_lock = Threads.SpinLock()
 const dependent_tasks_lock = Threads.SpinLock()
 
-@inline """
+"""
     _torc_tls_get_id()
 
 Return the current thread's worker ID
 """
-function _torc_tls_get_id()
+@inline function _torc_tls_get_id()
     torc_tls_id[Threads.threadid()]
 end
 
-@inline """
+"""
     _torc_tls_set_id(id::Int)
 
 Set the current thread's worker ID
 """
-function _torc_tls_set_id(id::Int)
+@inline function _torc_tls_set_id(id::Int)
     torc_tls_id[Threads.threadid()] = id
 end
 
-@inline """
+"""
     _torc_tls_get_curr_task()
 
 Return a reference to the task currently running on this thread
 """
-function _torc_tls_get_curr_task()
+@inline function _torc_tls_get_curr_task()
     torc_tls_curr_task[Threads.threadid()][]
 end
 
-@inline """
+"""
     _torc_tls_set_curr_task(task::Dict{Symbol, Any})
 
 Set the task currently running on this thread
 """
-function _torc_tls_set_curr_task(task::Dict{Symbol, Any})
+@inline function _torc_tls_set_curr_task(task::Dict{Symbol, Any})
     torc_tls_curr_task[Threads.threadid()][] = task
 end
 
@@ -204,26 +204,26 @@ mutable struct TorcTask
     desc::Dict{Symbol,Any}   
 end
 
-@inline """
+"""
     input(task::TorcTask)
 
 Return the positional arguments of the task
 """
-input(task::TorcTask) = task.desc[:args]
+@inline input(task::TorcTask) = task.desc[:args]
 
-@inline """
+"""
     kw_input(task::TorcTask)
 
 Return the keyword arguments of the task
 """
-kw_input(task::TorcTask) = task.desc[:kwargs
+@inline kw_input(task::TorcTask) = task.desc[:kwargs]
 
-@inline """
+"""
     result(task::TorcTask)
 
 Return the result-output of the executed task
 """
-result(task::TorcTask) = task.desc[:out]
+@inline result(task::TorcTask) = task.desc[:out]
 
 """
     Base.finalize(task::TorcTask)
@@ -706,12 +706,12 @@ function server_thread()
 end
 
 # maybe not inline
-@inline """
+"""
     enqueue(level::UInt, task)
 
 Add a task to the appropriate queue based on its priority and level
 """
-function enqueue(level::UInt, task::Union{Dict{Symbol, Any}, Nothing})
+@inline function enqueue(level::UInt, task::Union{Dict{Symbol, Any}, Nothing})
    
     if isnothing(task) || (haskey(task, :priority) && task[:priority] == TaskPriority.low)
         push!(torc_queue[level], task)
