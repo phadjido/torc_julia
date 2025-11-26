@@ -54,12 +54,28 @@ const MPI_mod = HAS_MPI ? MPI : dummyMPI
 const TORC_STEALING_ENABLED = Ref(get(ENV, "TORC_STEALING", "False") == "True")
 const TORC_SERVER_YIELDTIME = (arg = tryparse(Float64, get(ENV, "TORC_SERVER_YIELDTIME", "0.01"))) === nothing ? 0.01 : arg
 const TORC_WORKER_YIELDTIME = (arg = tryparse(Float64, get(ENV, "TORC_WORKER_YIELDTIME", "0.01"))) === nothing ? 0.01 : arg
-const TORC_NUM_WORKERS, TORC_USE_SERVER = ctx.num_procs == 1 ? (Threads.nthreads(), false) : (Threads.nthreads() - 1, true)
+
+const TORC_NUM_WORKERS, TORC_USE_SERVER = let
+    nthreads = Threads.nthreads()
+    multiprocess = (ctx.num_procs > 1)
+
+    # When running with more than one MPI process, torcjulia requires
+    # at least 2 threads per process: 1 server thread and 1 worker thread
+    if (multiprocess && nthreads < 2) && ctx.rank == 0
+        @error "torcjulia requires at least 2 threads per process when running with multiple MPI processes"
+        
+        MPI_mod.Abort(ctx.comm, 1)
+    end
+
+    num_workers = multiprocess ? (nthreads - 1) : nthreads
+
+    (num_workers, multiprocess)
+end
 
 const torc_tls_id = fill(Int(-1), Threads.nthreads()) # maps the os-level thread IDs to the torc-assigned IDs
 const torc_tls_curr_task = [Ref{Dict{Symbol, Any}}() for _ in 1:TORC_NUM_WORKERS]
 
-const torc_sdm = Dict{UInt, Tuple{Any, MPI_mod.Win}}() # SDM registry: maps shm ptr → (shared array, MPI window)
+const torc_shm = Dict{UInt, Tuple{Any, MPI_mod.Win}}() # SDM registry: maps shm ptr → (shared array, MPI window)
 
 const torc_queue = [ConcurrentQueue{Union{Dict{Symbol, Any}, Nothing}}() for _ in 1:(TORC_QUEUE_LEVELS)] 
 
@@ -83,7 +99,7 @@ const dependent_tasks_lock = Threads.SpinLock()
     torc_tls_id[Threads.threadid()]
 end
 
-@inline function _torc_tls_set_id(id)
+@inline function _torc_tls_set_id(id::Int)
     torc_tls_id[Threads.threadid()] = id
 end
 
@@ -195,7 +211,7 @@ function init()
             :state => running
         )   
 
-        main_task[:mytask] = pointer_from_objref(main_task)
+        main_task[:mytask] = UInt(pointer_from_objref(main_task))
         _torc_tls_set_id(1); _torc_tls_set_curr_task(main_task)
 
     end
@@ -232,21 +248,17 @@ function launch(func::Function)
 
 end
 
-function submit(func, args...; qid = -1, callback = nothing, async_callback::Bool = true, counted::Bool = true, forced_node::Bool = false, 
+function submit(func::Function, args...; qid::Int = -1, callback::Union{Function, Nothing} = nothing, async_callback::Bool = true, counted::Bool = true, forced_node::Bool = false, 
                 priority::TaskPriorityLevel = TaskPriority.low, kwargs...)
+
     # qid (when given by the user) corresponds to the ID of the MPI process that holds the desired queue
-    if !(qid isa Integer)
-        @error "submit: invalid qid value ($qid)" "qid must be an integer, -1 (default), or nothing"
+    if qid != -1 && (qid < 0 || qid >= ctx.num_procs)
+        @error "submit: invalid qid value ($qid)" "qid must be between 0 and $(ctx.num_procs - 1)"
         throw(ArgumentError("submit: invalid qid value ($qid)"))
     end
     
-    if qid != -1 &&  (qid < 0 || qid >= ctx.num_procs)
-        @error "submit: invalid qid value ($qid)" "qid must be between 0 and $(ctx.num_procs - 1) (the total number of MPI processes)"
-        throw(ArgumentError("submit: invalid qid value ($qid)"))
-    end
-    
-    # if SDM arrays exist in args/kwargs, replace them with shm ptr
-    _args, _kwargs = !isempty(torc_sdm) ? (_parse_sharedmem_args(args...; kwargs...)) : (args, NamedTuple(kwargs))
+    # if SHM arrays exist in args/kwargs, replace them with shm ptr
+    _args, _kwargs = !isempty(torc_shm) ? (_parse_sharedmem_args(args...; kwargs...)) : (args, NamedTuple(kwargs))
 
     task = create_task(func, callback, async_callback, counted, forced_node, priority, _args...; _kwargs...)
 
@@ -328,7 +340,7 @@ function create_cb_task(f::Function, counted::Bool, priority::TaskPriorityLevel,
     )   
 end
 
-function worker(torc_id)
+function worker(torc_id::Int)
     _torc_tls_set_id(torc_id)
     while true
         task = dequeue()
@@ -356,13 +368,13 @@ function worker(torc_id)
     end
 end
 
-function work(task)
+function work(task::Dict{Symbol, Any})
     _torc_tls_set_curr_task(task)
 
     task[:state] = running; func = task[:f]; args = task[:args]; kwargs = task[:kwargs]
     
-    # if SDM arrays exist in args/kwargs, restore them from the shm ptr
-    _args, _kwargs = !isempty(torc_sdm) ? (_restore_sharedmem_args(args...; kwargs...)) : (args, NamedTuple(kwargs))
+    # if SHM arrays exist in args/kwargs, restore them from the shm ptr
+    _args, _kwargs = !isempty(torc_shm) ? (_restore_sharedmem_args(args...; kwargs...)) : (args, NamedTuple(kwargs))
 
     y = func(_args...;  _kwargs...) # unpacking of args into individual args
 
@@ -380,7 +392,7 @@ function work(task)
     handle_completed_task(task)
 end
 
-function handle_completed_task(task)
+function handle_completed_task(task::Dict{Symbol, Any})
     if ctx.rank == task[:homenode]
         is_stolen = (get(task, :type, nothing) == "stolen")
 
@@ -459,6 +471,7 @@ function steal()
 
         response[:type] == "nowork" || return response
     end
+    
     task
 end
 
@@ -572,6 +585,7 @@ end
 end
 
 function dequeue()
+    # check priority tasks first
     task = _maybepopfirst!(torc_priority_queue)
     if !isnothing(task)
         return something(task) 
@@ -586,17 +600,22 @@ function dequeue()
         end
     end
 
-    Dict{Symbol,Any}()
+    Dict{Symbol, Any}()
     # phadjido had sleep() in both functions, which caused x2 idle time - we keep sleep() only in the _task_scheduler_loop()
 end
 
 function dequeue_steal()
+    # check priority tasks first
     task_opt = _maybepopfirst!(torc_priority_queue)
     if !isnothing(task_opt)
         task = something(task_opt)
+        # tasks with forced_node cannot be stolen
         if !task[:forced_node]
             return task
         end
+
+        # push back because this task is pinned to a specific node and must not be stolen; reinserting prevents it from being lost
+        push!(torc_priority_queue, task, task[:priority].val)
     end
 
     for level in TORC_QUEUE_LEVELS:-1:1
@@ -606,14 +625,14 @@ function dequeue_steal()
             task = something(task_opt)
             if !(task isa Dict) || !task[:forced_node]
                 return task
-            else
-                # push back because this task is pinned to a specific node and must not be stolen; reinserting prevents it from being lost
-                enqueue(level, task) 
+                
             end
+            # push back because this task is pinned to a specific node and must not be stolen; reinserting prevents it from being lost
+            enqueue(level, task) 
         end
     end
 
-    Dict{Symbol,Any}()
+    Dict{Symbol, Any}()
 end
 
 function wait_tasks_scheduler_loop()
@@ -644,8 +663,9 @@ function wait_tasks_scheduler_loop()
     nothing
 end
 
-function torc_wait(tasks = nothing; return_completed = false)
+function torc_wait(tasks::Union{Vector{TorcTask}, Nothing} = nothing; return_completed::Bool = false)
     isnothing(tasks) || return _waitspec(tasks, return_completed)
+   
     _waitall(return_completed)
 
 end
@@ -679,7 +699,7 @@ function _waitall(return_completed::Bool)
     return_completed ? [unsafe_pointer_to_objref(Ptr{UInt}(task[:myfuture])) for task in main_task[:completed]] : nothing
 end
 
-function _waitspec(tasks::Vector{TorcTask}, return_completed::Bool; ref_task = nothing)
+function _waitspec(tasks::Vector{TorcTask}, return_completed::Bool; ref_task::Union{UInt, Nothing} = nothing)
     main_task = isnothing(ref_task) ? _torc_tls_get_curr_task() : unsafe_pointer_to_objref(Ptr{UInt}(ref_task))
     rec_tasks = Dict{UInt, Bool}()
     pending_tasks = UInt[]
@@ -742,7 +762,7 @@ function torc_finalize(MPI_finalize::Bool)
    
     _torc_stats(); torc_stolen[] = 0
 
-    _free_sdm()
+    _free_shm()
 
     MPI_mod.Barrier(ctx.comm)
     MPI_finalize ? MPI_mod.Finalize() : nothing
@@ -760,15 +780,15 @@ function _finalize()
     ctx.num_procs > 1 ? _terminate_nodes() : nothing
 end
 
-function _free_sdm()
-    isempty(torc_sdm) && return
-    for (_, (_, win)) in torc_sdm
+function _free_shm()
+    isempty(torc_shm) && return
+    for (_, (_, win)) in torc_shm
         MPI.free(win)
     end
-    empty!(torc_sdm)
+    empty!(torc_shm)
 end
 
-function exec_task_callback(task)
+function exec_task_callback(task::Dict{Symbol, Any})
     cb_task = task[:cbtask]
     cb_task[:args] = unsafe_pointer_to_objref(Ptr{UInt}(task[:myfuture]))
     cb_task[:submit_t] = time_ns()
@@ -783,7 +803,7 @@ function exec_task_callback(task)
     nothing
 end
 
-function _capture_args_deps(task)
+function _capture_args_deps(task::Dict{Symbol, Any})
     deps = UInt(0)
     args = task[:args]; kwargs = task[:kwargs]
 
@@ -822,7 +842,7 @@ function _parse_sharedmem_args(args...; kwargs...)
 
         if x isa AbstractArray
             ptr = UInt(pointer_from_objref(x))
-            return haskey(torc_sdm, ptr) ? ptr : x
+            return haskey(torc_shm, ptr) ? ptr : x
         elseif x isa Tuple
             return map(_replace, x)
         elseif x isa NamedTuple
@@ -842,7 +862,7 @@ end
 
 function _restore_sharedmem_args(args...; kwargs...)
     function _restore(x)
-        if x isa UInt && haskey(torc_sdm, x)
+        if x isa UInt && haskey(torc_shm, x)
             return _get_shared_mem(x)
 
         elseif x isa Number || x isa String || x isa Type || x === nothing
@@ -934,15 +954,15 @@ function _capture_time_stats(submit_t::UInt64, start_t::UInt64, end_t::UInt64)
 end
 
 function spmd(func, args...; counted = true, return_completed = true, kwargs...)
-    # compared to the Python SPMD version, keyword arguments are also supported here (see test4.jl)
-    for node in 0:ctx.num_procs - 1
+    # compared to the Python SPMD version, keyword arguments are also supported here (see spmd.jl)
+    for node in 0:Int(ctx.num_procs) - 1
         submit(func, args...; qid = node, counted = counted, kwargs...)
     end
 
     _waitall(return_completed)
 end
 
-function torc_map(func, iterables...; chunksize::Union{UInt,Nothing} = nothing, qid = -1, 
+function torc_map(func, iterables...; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
                   counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                   args::Tuple = (), kwargs...)
     # parallel equivalent of Python's built-in map.
@@ -970,7 +990,7 @@ function torc_map(func, iterables...; chunksize::Union{UInt,Nothing} = nothing, 
     chunksize == 1 ? results : vcat(results...)
 end
 
-function torc_starmap(func, iterable; chunksize::Union{UInt,Nothing} = nothing, qid = -1, 
+function torc_starmap(func, iterable; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
                       counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                       args::Tuple = (), kwargs...)
     # parallel equivalent of Python's built-in starmap
@@ -1016,7 +1036,7 @@ function get(ar::AsyncResult)
     all(x -> isa(x, AbstractArray), results) ? collect(Iterators.flatten(results)) : results
 end
 
-function torc_map_async(func, iterables...; chunksize::Union{UInt,Nothing} = nothing, qid = -1, 
+function torc_map_async(func, iterables...; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
                         counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                         callback = nothing, args::Tuple = (), kwargs...)
     items = zip(iterables...) 
@@ -1041,14 +1061,14 @@ function torc_map_async(func, iterables...; chunksize::Union{UInt,Nothing} = not
             cb(res)
         end
         ref_task = _torc_tls_get_curr_task()[:mytask]; _node = ctx.rank
-        submit(_exec_cb, ref_task, futures, callback, qid =_node, forced_node = true)
+        submit(_exec_cb, ref_task, futures, callback; qid = Int(_node), forced_node = true)
     end
 
     AsyncResult(futures)
 
 end
 
-function torc_starmap_async(func, iterable; chunksize::Union{UInt,Nothing} = nothing, qid = -1, 
+function torc_starmap_async(func, iterable; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
                             counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                             callback = nothing, args::Tuple = (), kwargs...)
     items = iterable 
@@ -1080,11 +1100,15 @@ function torc_starmap_async(func, iterable; chunksize::Union{UInt,Nothing} = not
 
 end
 
-function torc_reduce(func, data; chunksize::Union{UInt,Nothing} = nothing, direction = :column, mode = "1d", qid = -1, 
+function torc_reduce(func, data; chunksize::Union{Int, Nothing} = nothing, direction::Symbol = :column, mode::String = "1d", qid::Int = -1, 
                      counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                      args::Tuple = (), kwargs...)
     # performs associative reductions. supports 1D/2D (2D: supported only for matrices) reductions on vectors or matrices (row-wise or column-wise)
     # (producing scalars or vectors) (see test7.jl)
+
+    @assert direction in (:column, :row) "direction must be :column or :row"
+    @assert mode in ("1d", "2d") "mode must be \"1d\" or \"2d\""
+
     mode == "2d" && isa(data, AbstractVector) && throw(ArgumentError("2D reduction requires a matrix."))
     ndim = isa(data, AbstractVector) ? length(data) : (direction === :column ? size(data, 1) : size(data, 2))
     chunksize = something(chunksize, max(cld(ndim, ctx.num_procs * TORC_NUM_WORKERS), 1))
@@ -1163,7 +1187,7 @@ function torc_reduce(func, data; chunksize::Union{UInt,Nothing} = nothing, direc
     return res
 end
 
-function torc_mapReduce(map_func, reduce_func, iterables...; chunksize::Union{UInt,Nothing} = nothing, qid = -1, 
+function torc_mapReduce(map_func, reduce_func, iterables...; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
                             counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                             args::Tuple = (), kwargs...)
     chunksize = something(chunksize, max(cld(length(iterables[1]), ctx.num_procs * TORC_NUM_WORKERS), 1))
@@ -1176,9 +1200,10 @@ function torc_mapReduce(map_func, reduce_func, iterables...; chunksize::Union{UI
                 priority = priority, args = args, kwargs...)
 end
 
-function torc_filter(func, iterables...; chunksize::Union{UInt,Nothing} = nothing,  qid = -1, 
+function torc_filter(func, iterables...; chunksize::Union{Int, Nothing} = nothing,  qid::Int = -1, 
                             counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                             args::Tuple = (), kwargs...)
+
     items = zip(iterables...)
     _type = typeof(iterables[1])
     _constr = _type <: AbstractArray ? collect : _type
@@ -1198,9 +1223,9 @@ function torc_filter(func, iterables...; chunksize::Union{UInt,Nothing} = nothin
     _constr(chunksize == 1 ? filter(!isnothing, results) : vcat(results...))
 end
 
-function torc_mapPairs(func::Function, xs::AbstractVector, ys::AbstractVector; chunksize::Union{UInt,Nothing} = nothing,
-    qid = -1, counted::Bool = true, forced_node::Bool = false, 
-    priority::TaskPriorityLevel = TaskPriority.low, args::Tuple = (), kwargs...)
+function torc_mapPairs(func::Function, xs::AbstractVector, ys::AbstractVector; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
+                       counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
+                       args::Tuple = (), kwargs...)
     nx, ny = length(xs), length(ys)
     results = Array{Any}(undef, nx, ny)
 
@@ -1220,8 +1245,8 @@ function torc_mapPairs(func::Function, xs::AbstractVector, ys::AbstractVector; c
     results
 end
 
-function torc_mapPairsReduce(map_func::Function, reduce_func::Function, xs::AbstractVector, ys::AbstractVector; chunksize::Union{UInt,Nothing} = nothing, 
-                            direction::Symbol = :column, mode::String = "1d", qid = -1, counted::Bool = true, forced_node::Bool = false, 
+function torc_mapPairsReduce(map_func::Function, reduce_func::Function, xs::AbstractVector, ys::AbstractVector; chunksize::Union{Int, Nothing} = nothing, 
+                            direction::Symbol = :column, mode::String = "1d", qid::Int = -1, counted::Bool = true, forced_node::Bool = false, 
                             priority::TaskPriorityLevel = TaskPriority.low, args::Tuple = (), kwargs...)
 
     chunksize = something(chunksize, max(cld(length(xs), ctx.num_procs * TORC_NUM_WORKERS), 1))
@@ -1234,9 +1259,11 @@ function torc_mapPairsReduce(map_func::Function, reduce_func::Function, xs::Abst
                 forced_node = forced_node, priority = priority, args = args, kwargs...)
 end
 
-function torc_scan(func::Function, data::Vector{T}; chunksize::Union{UInt,Nothing} = nothing, mode::String = "inclusive", 
-                   identity = nothing, qid = -1, counted::Bool = true, forced_node::Bool = false, 
+function torc_scan(func::Function, data::Vector{T}; chunksize::Union{Int, Nothing} = nothing, mode::String = "inclusive", 
+                   identity::Union{T, Nothing} = nothing, qid::Int = -1, counted::Bool = true, forced_node::Bool = false, 
                    priority::TaskPriorityLevel = TaskPriority.low, args::Tuple = (), kwargs...) where T
+    
+    @assert mode in ("inclusive", "exclusive") "mode must be \"inclusive\" or \"exclusive\""
 
     ndim = length(data)
     chunksize = something(chunksize, max(cld(ndim, ctx.num_procs * TORC_NUM_WORKERS), 1))
@@ -1292,7 +1319,7 @@ function torc_scan(func::Function, data::Vector{T}; chunksize::Union{UInt,Nothin
 end
 
 function shm_alloc(dim::Tuple{Vararg{Int}}, T::Type)
-    for rank in filter(r -> r != ctx.rank, 0:(ctx.num_procs - 1))
+    for rank in filter(r -> r != Int(ctx.rank), 0:(Int(ctx.num_procs) - 1))
         submit(_alloc_shared_memwin, dim, T, ctx.rank; qid = rank, forced_node = true, counted = false)
     end
 
@@ -1314,107 +1341,30 @@ function _alloc_shared_memwin(size::Tuple{Vararg{Int}}, type::Type, master::UInt
     arr
 end
 
-_reg_shared_mem(ptr::UInt, buffer, win::MPI_mod.Win) = torc_sdm[ptr] = (buffer, win)
+_reg_shared_mem(ptr::UInt, buffer, win::MPI_mod.Win) = torc_shm[ptr] = (buffer, win)
 
-_get_shared_mem(ptr::UInt) = haskey(torc_sdm, ptr) ? torc_sdm[ptr][1] : nothing
+_get_shared_mem(ptr::UInt) = haskey(torc_shm, ptr) ? torc_shm[ptr][1] : nothing
 
-struct WinSDM
-    win::MPI_mod.Win
-    owner::UInt
-    size::Int
-    T::DataType
+function _enable_stealing()
+    # using `forced_node = true` ensures that TORC_STEALING_ENABLED is correctly updated 
+    # on each node individually, preventing race conditions where a worker thread on 
+    # a node (that has already set TORC_STEALING_ENABLED to true) steals one of the tasks
+    spmd(() -> (TORC_STEALING_ENABLED[] = true), counted = false, forced_node = true)
 end
 
-function sdm_alloc(arr)
-    T = eltype(arr)
-    for rank in filter(r -> r != ctx.rank, 0:(ctx.num_procs - 1))
-        submit(_alloc_memwin, Vector{T}(undef, 0), ctx.rank;
-               qid = rank, forced_node = true, counted = false)
-    end
-    mem = _alloc_memwin(arr, ctx.rank)
-    _waitall(false)
-
-    mem
-end
-
-function _alloc_memwin(array, owner)
-    win = MPI_mod.Win_create(array, ctx.comm)
-    size = length(array)
-    size = MPI_mod.bcast(size, ctx.comm; root = owner)
-    WinSDM(win, owner, size, eltype(array))
-end
-
-Base.length(mem::WinSDM) = mem.size
-Base.size(mem::WinSDM) = (mem.size,)
-Base.eltype(mem::WinSDM) = mem.T
-
-function Base.getindex(mem::WinSDM, idx::Integer)
-    idx = Int(idx)
-    @assert 1 ≤ idx ≤ mem.size
-    buf = zeros(mem.T, 1)
-    MPI_mod.Win_lock(mem.win; rank = mem.owner, type = MPI_mod.LOCK_SHARED)
-    MPI_mod.Get!(buf, mem.win; rank = mem.owner, disp = idx - 1)
-    MPI_mod.Win_unlock(mem.win; rank = mem.owner)
-    buf[1]
-end
-
-function Base.getindex(mem::WinSDM, r::UnitRange{Int})
-    @assert first(r) ≥ 1 && last(r) ≤ mem.size
-    buf = zeros(mem.T, length(r))
-    MPI_mod.Win_lock(mem.win; rank = mem.owner, type = MPI_mod.LOCK_SHARED)
-    MPI_mod.Get!(buf, mem.win; rank = mem.owner, disp = first(r) - 1)
-    MPI_mod.Win_unlock(mem.win; rank = mem.owner)
-    buf
-end
-
-function Base.getindex(mem::WinSDM, ::Colon)
-    mem[1:mem.size]
-end
-
-function Base.setindex!(mem::WinSDM, val, idx::Integer)
-    idx = Int(idx)
-    @assert 1 ≤ idx ≤ mem.size
-    buf = [val]
-    MPI_mod.Win_lock(mem.win; rank = mem.owner, type = MPI_mod.LOCK_EXCLUSIVE)
-    MPI_mod.Put!(buf, mem.win; rank = mem.owner, disp = idx - 1)
-    MPI_mod.Win_unlock(mem.win; rank = mem.owner)
-end
-
-function Base.setindex!(mem::WinSDM, vals::AbstractVector, r::UnitRange{Int})
-    @assert first(r) ≥ 1 && last(r) ≤ mem.size
-    @assert length(vals) == length(r)
-    MPI_mod.Win_lock(mem.win; rank = mem.owner, type = MPI_mod.LOCK_EXCLUSIVE)
-    MPI_mod.Put!(vals, mem.win; rank = mem.owner, disp = first(r) - 1)
-    MPI_mod.Win_unlock(mem.owner, mem.win)
-end
-
-Base.setindex!(mem::WinSDM, vals::AbstractVector, ::Colon) = setindex!(mem, vals, 1:mem.size)
-
-function Base.copy(mem::WinSDM)
-    mem[:]
-end
-
-function Base.iterate(mem::WinSDM, i = 1)
-    i > mem.size && return nothing
-    (mem[i], i + 1)
+function _disable_stealing()
+    # using `forced_node = true` ensures that TORC_STEALING_ENABLED is correctly updated 
+    # on each node individually, preventing race conditions where a worker thread on 
+    # a node (that has already set TORC_STEALING_ENABLED to true) steals one of the tasks
+    spmd(() -> (TORC_STEALING_ENABLED[] = false), counted = false, forced_node = true)
 end
 
 function _enable_stealing_()
-    # WARNING: deprecated (buggy)
-    spmd(() -> (TORC_STEALING_ENABLED[] = true), counted = false)
-end
-
-function _disable_stealing_()
-     # WARNING: deprecated (buggy)
-    spmd(() -> (TORC_STEALING_ENABLED[] = false), counted = false)
-end
-
-function _enable_stealing()
     TORC_STEALING_ENABLED[] = true
     foreach(node -> MPI_mod.send(Dict(:type => "enable_stealing"), ctx.comm; dest = node, tag = TORC_SERVER_TAG), 1:(ctx.num_procs - 1))
 end
 
-function _disable_stealing()
+function _disable_stealing_()
     TORC_STEALING_ENABLED[] = false
     foreach(node -> MPI_mod.send(Dict(:type => "disable_stealing"), ctx.comm; dest = node, tag = TORC_SERVER_TAG), 1:(ctx.num_procs - 1))
 end
