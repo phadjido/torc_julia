@@ -13,7 +13,7 @@ const LOW = -5.0
 const HIGH = 5.0
 
 const NVARS = 32
-const NTRIALS = 65536
+const NTRIALS = 10000
 const NTASKS = 500
 
 @inline function rosenbrock(x::Vector{Float64})::Float64
