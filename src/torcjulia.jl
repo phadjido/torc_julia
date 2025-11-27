@@ -19,6 +19,15 @@ const worker_id = () -> runtime.ctx[].rank * runtime.TORC_NUM_WORKERS + runtime.
 enable_stealing() = (runtime._enable_stealing())
 disable_stealing() = (runtime._disable_stealing())
 
+"""
+    start(func::Function; MPI_finalize::Bool = true)
+
+Initialize and launch the torcjulia runtime
+
+1. init(): Sets up runtime infrastructure and spawns a dedicated server thread for inter-process communication (if running with multiple MPI processes)
+2. launch(func):  Executes the user function on rank 0's main thread while worker threads across all MPI processes handle submitted tasks
+3. torc_finalize(MPI_finalize): Terminates server threads, gathers execution statistics and optionally finalizes MPI
+"""
 function start(func::Function; MPI_finalize::Bool = true)
     init()  
     launch(func) 

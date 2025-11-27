@@ -1207,6 +1207,28 @@ function spmd(func, args...; counted = true, return_completed = true, kwargs...)
     _waitall(return_completed)
 end
 
+"""
+    torc_map(func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args =s (), kwargs...)
+
+Parallel version of `map` that applies `func` to elements from `iterables`
+
+When multiple iterables are provided, `func` is applied to tuples of corresponding elements 
+
+# Keyword Arguments
+- `chunksize`: number of elements per task (automatic if `nothing`)  
+- `qid`: target MPI node (default: round-robin)  
+- `counted`: track spawned tasks in runtime statistics  
+- `forced_node`: pin tasks to specified qid  
+- `priority`: tasks priority  
+- `args`, `kwargs`: extra positional or keyword arguments passed to `func`  
+
+# Returns
+Flattened vector of results
+
+# Example
+- `torc_map(f, [1,2,3])` → `[f(1), f(2), f(3)]`
+- `torc_map(f, [1,2], [3,4])` → `[f(1,3), f(2,4)]`
+"""
 function torc_map(func, iterables...; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
                   counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                   args::Tuple = (), kwargs...)
@@ -1235,6 +1257,27 @@ function torc_map(func, iterables...; chunksize::Union{Int, Nothing} = nothing, 
     chunksize == 1 ? results : vcat(results...)
 end
 
+"""
+    torc_starmap(func, iterable; chunksize = nothing, qid = -1, counted = true, 
+                 forced_node = false, priority = TaskPriority.low, args = (), kwargs...)
+
+Parallel version of Python's `itertools.starmap`, applying `func` to each element of `iterable`  
+by unpacking its contents as arguments to `func`
+
+# Keyword Arguments
+- `chunksize`: number of elements per task (auto-calculated if `nothing`)  
+- `qid`: target MPI node (default: round-robin)  
+- `counted`: track spawned tasks in runtime statistics  
+- `forced_node`: pin tasks to the specified qid  
+- `priority`: tasks priority  
+- `args`, `kwargs`: extra positional or keyword arguments passed to `func`  
+
+# Returns
+Flattened vector of results
+
+# Example
+- `data = [(1,2), (3,4)]`: `torc_starmap(f, data)` → `[f(1,2), f(3,4)]
+"""
 function torc_starmap(func, iterable; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
                       counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                       args::Tuple = (), kwargs...)
@@ -1281,6 +1324,30 @@ function get(ar::AsyncResult)
     all(x -> isa(x, AbstractArray), results) ? collect(Iterators.flatten(results)) : results
 end
 
+"""
+    torc_map_async(func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, 
+                   priority = TaskPriority.low, callback = nothing, args = (), kwargs...)
+
+Asynchronous parallel version of `map` (similar to Python's `multiprocessing.Pool.map_async`)
+Applies `func` to each element of the zipped `iterables` asynchronously
+
+# Keyword Arguments
+- `chunksize`: number of elements per task (auto-calculated if `nothing`)  
+- `qid`: target MPI node (default: round-robin)  
+- `counted`: track spawned tasks in runtime statistics  
+- `forced_node`: pin tasks to the specified qid  
+- `priority`: tasks priority  
+- `callback`: optional function called with the results once all tasks complete  
+- `args`, `kwargs`: extra positional or keyword arguments passed to `func`  
+
+# Returns
+An `AsyncResult` object containing the submitted tasks
+Use `ready()`, `wait_map()` and `get()` to monitor or retrieve results
+
+# Example
+res = torc_map_async((x,y) -> x+y, [1,2,3], [4,5,6])
+get(res)  # waits for completion and returns [5,7,9]
+"""
 function torc_map_async(func, iterables...; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
                         counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                         callback = nothing, args::Tuple = (), kwargs...)
@@ -1312,6 +1379,32 @@ function torc_map_async(func, iterables...; chunksize::Union{Int, Nothing} = not
     AsyncResult(futures)
 
 end
+
+"""
+    torc_starmap_async(func, iterable; chunksize = nothing, qid = -1, counted = true, forced_node = false,
+                      priority = TaskPriority.low, callback = nothing, args = (), kwargs...)
+
+Asynchronous parallel version of Python's `itertools.starmap` combined with `map_async`
+Applies `func` to each element of `iterable` by unpacking its contents as arguments, submitting all tasks asynchronously
+
+# Keyword Arguments
+- `chunksize`: number of elements per task (auto-calculated if `nothing`)  
+- `qid`: target MPI node (default: round-robin)  
+- `counted`: track spawned tasks in runtime statistics  
+- `forced_node`: pin tasks to the specified `qid`  
+- `priority`: tasks priority  
+- `callback`: optional function called with the results once all tasks complete  
+- `args`, `kwargs`: additional positional or keyword arguments passed to `func`  
+
+# Returns
+An `AsyncResult` object containing the submitted tasks
+Use `ready()`, `wait_map()` and`get()` to monitor or retrieve results
+
+# Example
+data = [(1,2), (3,4), (5,6)]
+res = torc_starmap_async((x,y) -> x+y, data)
+get(res)  # waits for completion and returns [3,7,11]
+"""
 
 function torc_starmap_async(func, iterable; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
                             counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
@@ -1345,6 +1438,38 @@ function torc_starmap_async(func, iterable; chunksize::Union{Int, Nothing} = not
 
 end
 
+"""
+    torc_reduce(func, data; chunksize = nothing, direction = :column, mode = "1d", qid = -1,
+                counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)
+
+Parallel associative reduction over a vector or matrix
+Supports 1D or 2D reductions (optional row-wise or column-wise operations when reducing a matrix)
+
+# Arguments
+- `func`: associative function used to reduce elements (e.g., `+`, `*`, `max`)  
+- `data`: vector or matrix to reduce  
+
+# Keyword Arguments
+- `chunksize`: number of elements per task (auto-calculated if `nothing`)  
+- `direction`: `:column` or `:row` (only relevant for 2D reductions)  
+- `mode`: `"1d"` or `"2d"`; `"2d"` reduces across rows/columns to produce a scalar  
+- `qid`: target MPI node (default: round-robin)  
+- `counted`: track spawned tasks in runtime statistics  
+- `forced_node`: pin tasks to the specified `qid`  
+- `priority`: tasks priority  
+- `args`, `kwargs`: additional positional or keyword arguments passed to `func`  
+
+# Returns
+Reduced value: a scalar for 2D reductions, or a vector/scalar for 1D reductions depending on input
+
+# Example
+data = [1, 2, 3, 4]
+torc_reduce(+, data)  # returns 10
+
+mat = [1 2; 3 4]
+torc_reduce(+, mat, direction = :column, mode = "2d")  # returns 10
+torc_reduce(+, mat, direction = :column, mode = "1d")  # returns [4,6] (column-wise sum)
+"""
 function torc_reduce(func, data; chunksize::Union{Int, Nothing} = nothing, direction::Symbol = :column, mode::String = "1d", qid::Int = -1, 
                      counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                      args::Tuple = (), kwargs...)
@@ -1432,6 +1557,34 @@ function torc_reduce(func, data; chunksize::Union{Int, Nothing} = nothing, direc
     return res
 end
 
+"""
+    torc_mapReduce(map_func, reduce_func, iterables...; chunksize = nothing, qid = -1,
+                   counted = true, forced_node = false, priority = TaskPriority.low,
+                   args = (), kwargs...)
+
+Parallel map-reduce operation: applies `map_func` to `iterables` and then reduces the results with `reduce_func`
+
+# Arguments
+- `map_func`: function applied to each element (or tuple of elements) of `iterables`
+- `reduce_func`: associative function to combine the mapped results
+- `iterables...`: one or more iterables of input data
+
+# Keyword Arguments
+- `chunksize`: number of elements per task (auto-calculated if `nothing`)
+- `qid`: target MPI node (default: round-robin)
+- `counted`: track spawned tasks in runtime statistics
+- `forced_node`: pin tasks to the specified `qid`
+- `priority`: tasks priority
+- `args`, `kwargs`: extra positional or keyword arguments passed to both `map_func` and `reduce_func`
+
+# Returns
+Reduced value computed from applying `map_func` over the input data and
+aggregating with `reduce_func`
+
+# Example
+data = [1, 2, 3, 4]
+torc_mapReduce(x -> x^2, +, data)  # returns 30 (sum of squares)
+"""
 function torc_mapReduce(map_func, reduce_func, iterables...; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
                             counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                             args::Tuple = (), kwargs...)
@@ -1444,6 +1597,33 @@ function torc_mapReduce(map_func, reduce_func, iterables...; chunksize::Union{In
     torc_reduce(reduce_func, map_items; chunksize = chunksize, qid = qid, counted = counted, forced_node = forced_node,
                 priority = priority, args = args, kwargs...)
 end
+
+"""
+    torc_filter(func, iterables...; chunksize = nothing, qid = -1,
+                counted = true, forced_node = false, priority = TaskPriority.low,
+                args = (), kwargs...)
+
+Parallel version of Python's `filter()`: returns elements of `iterables` for which `func` returns `true`
+
+# Arguments
+- `func`: function returning `true` for elements to keep
+- `iterables...`: one or more iterables of input data
+
+# Keyword Arguments
+- `chunksize`: number of elements per task (auto-calculated if `nothing`)
+- `qid`: target MPI node (default: round-robin)
+- `counted`: track spawned tasks in runtime statistics
+- `forced_node`: pin tasks to the specified `qid`
+- `priority`: tasks priority
+- `args`, `kwargs`: extra positional or keyword arguments passed to `func`
+
+# Returns
+A collection of the same type as the input, containing only the elements that satisfy `func`
+
+# Example
+a = [1, 2, 3, 4]
+torc_filter(x -> x % 2 == 0, a)  # returns [2, 4]
+"""
 
 function torc_filter(func, iterables...; chunksize::Union{Int, Nothing} = nothing,  qid::Int = -1, 
                             counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
@@ -1468,6 +1648,27 @@ function torc_filter(func, iterables...; chunksize::Union{Int, Nothing} = nothin
     _constr(chunksize == 1 ? filter(!isnothing, results) : vcat(results...))
 end
 
+"""
+    torc_mapPairs(func, xs, ys; chunksize=nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)
+
+Apply `func` to all pairs `(x, y)` from vectors `xs` and `ys` in parallel
+
+# Keyword Arguments
+- `chunksize`: number of index pairs per task (auto-calculated if `nothing`)  
+- `qid`: target MPI node (default: round-robin)  
+- `counted`: track spawned tasks in runtime statistics  
+- `forced_node`: pin tasks to the specified qid  
+- `priority`: tasks priority  
+- `args`, `kwargs`: extra positional or keyword arguments passed to `func`  
+
+# Returns
+Matrix of size `length(xs) * length(ys)` containing `func(x, y)` for each `(x, y)` pair
+
+# Example
+xs = [1, 2]
+ys = [10, 20]
+torc_mapPairs((x, y) -> x + y, xs, ys)  # returns [11 21; 12 22]
+"""
 function torc_mapPairs(func::Function, xs::AbstractVector, ys::AbstractVector; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
                        counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                        args::Tuple = (), kwargs...)
@@ -1490,6 +1691,35 @@ function torc_mapPairs(func::Function, xs::AbstractVector, ys::AbstractVector; c
     results
 end
 
+"""
+    torc_mapPairsReduce(map_func, reduce_func, xs, ys; chunksize = nothing, direction = :column, mode = "1d", qid = -1,
+                        counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)
+
+Parallel map-pairs followed by reduction: applies `map_func` to all `(x, y)` pairs from `xs` and `ys`, then reduces the results with `reduce_func`
+
+# Arguments
+- `map_func`: function applied to each pair `(x, y)`  
+- `reduce_func`: associative function to combine the mapped results  
+- `xs`, `ys`: input vectors whose Cartesian product defines the pairs  
+
+# Keyword Arguments
+- `chunksize`: number of pairs per task (auto-calculated if `nothing`)  
+- `direction`: `:column` or `:row` for reduction  
+- `mode`: `"1d"` or `"2d"` reduction mode  
+- `qid`: target MPI node (default: round-robin)  
+- `counted`: track spawned tasks in runtime statistics  
+- `forced_node`: pin tasks to the specified `qid`  
+- `priority`: tasks priority  
+- `args`, `kwargs`: extra positional or keyword arguments passed to both `map_func` and `reduce_func`  
+
+# Returns
+Reduced result computed from applying `map_func` over all `(x, y)` pairs and aggregating with `reduce_func`
+
+# Example
+xs = [1, 2]
+ys = [10, 20]
+torc_mapPairsReduce((x, y) -> x*y, +, xs, ys)  # returns 90 (1*10 + 1*20 + 2*10 + 2*20)
+"""
 function torc_mapPairsReduce(map_func::Function, reduce_func::Function, xs::AbstractVector, ys::AbstractVector; chunksize::Union{Int, Nothing} = nothing, 
                             direction::Symbol = :column, mode::String = "1d", qid::Int = -1, counted::Bool = true, forced_node::Bool = false, 
                             priority::TaskPriorityLevel = TaskPriority.low, args::Tuple = (), kwargs...)
@@ -1504,6 +1734,33 @@ function torc_mapPairsReduce(map_func::Function, reduce_func::Function, xs::Abst
                 forced_node = forced_node, priority = priority, args = args, kwargs...)
 end
 
+"""
+    torc_scan(func, data; chunksize = nothing, mode = "inclusive", identity = nothing, qid = -1,
+              counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)
+
+Compute the parallel prefix scan (cumulative reduction) of a vector `data` using the associative function `func`
+
+# Keyword Arguments
+- `chunksize`: number of elements per task (auto-calculated if `nothing`)  
+- `mode`: `"inclusive"` (default) or `"exclusive"` scan  
+- `identity`: identity value for `"exclusive"` mode (default: zero of element type)  
+- `qid`: target MPI node (default: round-robin)  
+- `counted`: track spawned tasks in runtime statistics  
+- `forced_node`: pin tasks to the specified `qid`  
+- `priority`: task priority  
+- `args`, `kwargs`: extra positional or keyword arguments passed to `func`  
+
+# Returns
+Vector of the same length as `data` containing the cumulative results of `func`
+
+# Example
+data = [1, 2, 3, 4]
+torc_scan(+, data)
+# => [1, 3, 6, 10]  # inclusive sum scan
+
+torc_scan(+, data, mode = "exclusive")
+# => [0, 1, 3, 6]   # exclusive sum scan, using zero as identity
+"""
 function torc_scan(func::Function, data::Vector{T}; chunksize::Union{Int, Nothing} = nothing, mode::String = "inclusive", 
                    identity::Union{T, Nothing} = nothing, qid::Int = -1, counted::Bool = true, forced_node::Bool = false, 
                    priority::TaskPriorityLevel = TaskPriority.low, args::Tuple = (), kwargs...) where T

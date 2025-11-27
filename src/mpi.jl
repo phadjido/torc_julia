@@ -1,3 +1,8 @@
+"""
+Minimal dummy MPI module used to run torcjulia in 
+single-process mode when the "real" MPI module cannot be imported
+"""
+
 module dummyMPI
 export COMM, THREAD_MULTIPLE, COMM_WORLD, Barrier, Comm_rank, Comm_size, Query_thread
 
