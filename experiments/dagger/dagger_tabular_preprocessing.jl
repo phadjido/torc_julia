@@ -1,8 +1,13 @@
-using Distributed
-using Printf
+# parallel out-of-core preprocessing of large tabular data (csv files)
+# computes mean and std per column for z-score normalization (fitting)
+# distributes computation across row blocks using Dagger
+
+using Distributed   
 
 n_workers = parse(Int64, get(ENV, "NUM_WORKERS", "4"))
 addprocs(n_workers)
+
+using Dagger
 
 @everywhere begin
     using Printf
@@ -113,8 +118,17 @@ function main()
     println("Total number of tasks (== total number of blocks): $num_tasks")
 
     t0 = time()
-    # pmap καλεί την partial_fit σε κάθε worker
-    res = pmap(offset -> partial_fit(offset, DATASET_FILEPATH, rows_per_block, NCOLS), offsets)
+    
+    tasks = [
+        Dagger.@spawn partial_fit(
+            offset,
+            DATASET_FILEPATH,
+            rows_per_block,
+            NCOLS
+        ) for offset in offsets
+    ]
+
+    res = fetch.(tasks)
 
     elapsed = time() - t0
 

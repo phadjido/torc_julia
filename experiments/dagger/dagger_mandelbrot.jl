@@ -1,4 +1,11 @@
+# parallel mandelbrot set generation
+# splits the image into row blocks processed concurrently using Dagger 
+
 using Distributed
+
+n_workers = parse(Int64, get(ENV, "NUM_WORKERS", "4"))
+addprocs(n_workers)
+
 using Dagger
 using Colors, ColorSchemes, Images, FileIO
 using LinearAlgebra

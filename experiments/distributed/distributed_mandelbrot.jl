@@ -1,3 +1,6 @@
+# parallel mandelbrot set generation
+# splits the image into row blocks processed concurrently using Distributed module
+
 using Distributed
 using Colors, ColorSchemes, Images, FileIO
 using LinearAlgebra
@@ -62,7 +65,7 @@ function main()
     for i in 0:NUM_TASKS-1
         y_start = i * ROWS_PER_TASK
         y_end = (i == NUM_TASKS-1) ? HEIGHT : (i+1)*ROWS_PER_TASK
-        tasks[i+1] = @spawn block_mandelbrot(y_start, y_end, WIDTH, HEIGHT, MAX_ITER)
+        tasks[i+1] = @spawnat :any block_mandelbrot(y_start, y_end, WIDTH, HEIGHT, MAX_ITER)
     end
 
     blocks = fetch.(tasks)

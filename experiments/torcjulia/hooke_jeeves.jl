@@ -1,7 +1,7 @@
 # parallel global optimization of the rosenbrock function using the hooke-jeeves algorithm
 # distributes chunks of trials across tasks with torcjulia for concurrent execution
 
-include(joinpath(@__DIR__, "..", "src", "torcjulia.jl"))
+include(joinpath(@__DIR__, "..", "..", "src", "torcjulia.jl"))
 import .torcjulia
 
 using Random, LinearAlgebra, Printf, Distributions

@@ -2,7 +2,7 @@
 # computes mean and std per column for z-score normalization (fitting)
 # distributes computation across row blocks using torcjulia (a pattern similar to Mneme)
 
-include(joinpath(@__DIR__, "..", "src", "torcjulia.jl"))
+include(joinpath(@__DIR__, "..", "..", "src", "torcjulia.jl"))
 import .torcjulia
 
 using Printf
@@ -117,7 +117,7 @@ function main()
 
     println("Total number of tasks (== total number of blocks): $num_tasks")
 
-    torcjulia.enable_stealing()
+    # torcjulia.enable_stealing()
     
     t0 = time()
     res = torcjulia.torc_map(partial_fit, offsets; chunksize = 1, args = (DATASET_FILEPATH, rows_per_block, NCOLS)) 

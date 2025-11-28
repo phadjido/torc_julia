@@ -1,5 +1,8 @@
+# parallel global optimization of the rosenbrock function using the hooke-jeeves algorithm
+# distributes chunks of trials across tasks with Distributed for concurrent execution
+
 using Distributed
-using Dagger
+
 using Random, LinearAlgebra, Printf, Distributions
 
 const RHO_BEGIN = 0.9
@@ -11,6 +14,9 @@ const HIGH = 5.0
 const NVARS = 32
 const NTRIALS = 65536
 const NTASKS = 500
+
+n_workers = parse(Int64, get(ENV, "NUM_WORKERS", "4"))
+addprocs(n_workers)
 
 @everywhere using Random, LinearAlgebra, Distributions
 
@@ -126,7 +132,7 @@ const NTASKS = 500
     end
 end
 
-function hooke_jeeves_dagger()
+function hooke_jeeves_distributed()
     nvars = NVARS
     ntasks = NTASKS
     ntrials = NTRIALS
@@ -134,12 +140,11 @@ function hooke_jeeves_dagger()
     chunk_sizes = fill(base, ntasks)
     chunk_sizes[end] += remainder
     _seed = 69
-    _work(1, nvars, 10, _seed)
     args = [(i, nvars, chunk_sizes[i], _seed) for i in 1:ntasks]
-    println("Running with $(nprocs()) processes and $(Threads.nthreads()) threads per process")
+    println("Running with $(nworkers()) worker processes and $(Threads.nthreads()) threads per process")
     t0 = time_ns() * 1e-9
-    chunks = [Dagger.@spawn _work(a...) for a in args]
-    results = fetch.(chunks)
+    futures = [@spawnat :any _work(a...) for a in args]
+    results = fetch.(futures)
     elapsed = time_ns() * 1e-9 - t0
     best_fx = Inf
     best_x = zeros(nvars)
@@ -164,4 +169,4 @@ function hooke_jeeves_dagger()
     @printf("best result at trial %d used %d iterations\n", best_trial, best_iters)
 end
 
-hooke_jeeves_dagger()
+hooke_jeeves_distributed()
