@@ -1174,7 +1174,7 @@ function _torc_stats()
         avg_exec = total_exec_cnt == 0 ? 0.0 : total_exec_sum / total_exec_cnt / 1e9
 
        println(Crayon(foreground = :magenta)(
-        @sprintf("TORCJULIA [tasks]:  average pending time=%.3f s, average execution time=%.3f s",
+        @sprintf("TORCJULIA [tasks]: average pending time=%.3f s, average execution time=%.3f s",
                 avg_pending, avg_exec)
     ))
     end
