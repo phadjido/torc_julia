@@ -11,6 +11,10 @@
   * [Installation](#installation)
   * [Usage](#usage)
   * [Testing](#testing)
+* [Architecture](#architecture)
+  * [Task Queues and Task Stealing Mechanism](#task-queues-and-task-stealing-mechanism)
+  * [Task Assignment and Server Thread](#task-assignment-and-server-thread)
+  * [Distributed Shared Memory (DSM) and On-Demand Arguments Transmission](#distributed-shared-memory-dsm-and-on-demand-arguments-transmission)
 
 ## About
 
@@ -152,7 +156,7 @@ torcjulia.start(main)
 > As mentioned above, torcjulia is built on top of MPI. Since MPI.jl can be configured to use different MPI implementations across projects, it can sometimes be unclear which mpiexec executable is associated with a specific Julia environment. To simplify this, on Unix-based systems, MPI.jl provides a project-aware wrapper called `mpiexecjl`. We recommend installing `mpiexecjl` (`via MPI.install_mpiexecjl()`) and adding its installation directory to your `PATH`. This allows you to launch your scripts with the correct MPI version for each project by simply using `mpiexecjl` instead of `mpiexec`.
 
 >[!IMPORTANT] 
-> When using torcjulia with multiple MPI processes (i.e., in distributed computing mode), one thread in each process acts as a server thread and does not perform work (see section Architecture). As a result, whenever you launch with `MPI.NUM_PROCS` > 1, each process must have at least two threads. In practice, this means you should set the `-t/--threads` command-line argument or the `JULIA_NUM_THREADS` environment variable to a value of 2 or greater for each process.
+> When using torcjulia with multiple MPI processes (i.e., in distributed computing mode), one thread in each process acts as a server thread and does not perform work (see [Architecture](#architecture)). As a result, whenever you launch with `MPI.NUM_PROCS` > 1, each process must have at least two threads. In practice, this means you should set the `-t/--threads` command-line argument or the `JULIA_NUM_THREADS` environment variable to a value of 2 or greater for each process.
 
 ### Testing
 We use the file [master_worker.jl](./examples/julia/examples/master_worker.jl) to demonstrate the execution of the tasking library with multiple processes and threads. The task function takes an input value `x`, sleeps for one second, computes the square of `x`, and returns the result. The main task spawns `n_tasks` (8) tasks, which are distributed to the available workers in a round-robin fashion by default, and then calls `wait` to block until all tasks have completed. Finally, it prints the results and reports the elapsed time.
@@ -217,7 +221,7 @@ res: 7^2 = 49
 res: 8^2 = 64
 total time: 8.438
 TORCJULIA: node[0]: created=8, executed=8, stole=0, stolen=0, steal_attempts=0, max_queue_depth=1
-TORCJULIA [tasks]:  average pending time=3.627 s, average execution time=1.008 s
+TORCJULIA [tasks]: average pending time=3.627 s, average execution time=1.008 s
 ```
 
 #### ➛ 1 MPI Processes with 2 Worker Threads
@@ -248,7 +252,7 @@ TORCJULIA [tasks]: average pending time=1.592 s, average execution time=1.012 s
 ```
 
 #### ➛ 2 MPI Processes with 1 Worker Thread each
-Two MPI processes are started, each with one worker thread and one server thread (hence -t == 2). The primary task runs on rank 0 and spawns the tasks. These tasks are then assigned cyclically to the worker threads.
+Two MPI processes are started, each with one worker thread and one server thread (hence --threads == 2). The primary task runs on rank 0 and spawns the tasks. These tasks are then assigned cyclically to the worker threads.
 
 ```console
 $ mpiexecjl -np 2 julia --project=~/torc_julia --threads 2 master_worker.jl 
@@ -304,6 +308,37 @@ TORCJULIA: node[0]: created=8, executed=4, stole=0, stolen=0, steal_attempts=0, 
 TORCJULIA: node[1]: created=0, executed=4, stole=0, stolen=0, steal_attempts=0, max_queue_depth=0
 TORCJULIA [tasks]: average pending time=0.613 s, average execution time=1.012 s
 ```
+## Architecture
+As previously mentioned, the task-based engine of torcjulia is designed to support **hybrid parallelism** and relies on three key Julia modules: (a) [MPI][MPI.jl-link], (b) [Threads][Threads-link], and (c) [ConcurrentCollections][ConcurrentCollections-link]. As a result, a typical torcjulia-based application consists of multiple MPI processes, each hosting one or more Julia worker threads. The result of a task is transparently stored in the task descriptor (*future*) on the MPI process that spawned the task. According to **PEP 3184**, the result can be then accessed as `result(task)`. Similarly, the positional and keyword arguments can be accessed using `input(task)` and `kw_input(task)`, respectively.
+
+### Task Queues and Task Stealing Mechanism
+
+- Each MPI process maintains several **general-purpose queues**, where non-priority tasks are inserted according to the **level of parallelism they are spawned from**, as well as a single **priority queue**. Worker threads extract tasks from these queues, always respecting task priorities. General-purpose tasks at the same level are scheduled in **FIFO** order, whereas tasks from higher (*coarser-grained*) levels are prioritized across levels. All queues are implemented using data structures from the *ConcurrentCollections* module, ensuring **thread safety** and efficient concurrent access.
+
+- The **main thread of each process** (including the master process) also **participates in task execution**. This behavior distinguishes torcjulia from Julia’s two primary engines for distributed computing: the built-in Distributed module and the Dagger package.
+
+- During task submission and assignment, torcjulia uses an **internal mechanism to detect task-level dependencies** and dynamically adapts scheduling to (a) maximize worker utilization and (b) satisfy all dependencies.
+
+- To efficiently support *irregular workloads*, torcjulia implements **task stealing**, enabling **adaptive load balancing** based on the computational cost of submitted tasks. This mechanism helps maintain an even workload distribution and **minimizes idle time**, even under highly irregular scenarios, a common scenario in optimization algorithms. The task-stealing policy always favors high-priority tasks when available.
+
+### Task Assignment and Server Thread
+
+- Spawned tasks are distributed to workers following a **round-robin** scheduling policy.
+
+- All remote operations related to task and data management are performed with explicit, but completely transparent to the user, messages to a dedicated thread, utilized by each MPI process, called **server**. This thread runs **asynchronously**, taking care of all **communication and coordination** for the process. Its responsibilities include:
+
+  - Inserting tasks received from other processes into the appropriate local queues
+  - Receiving completed tasks along with their results
+  - Handling incoming task-stealing requests and returning available tasks when possible
+
+  If the application runs as a pure multithreaded code then all operations are performed exclusively through shared memory and as a result **no sever thread is utilized**.
+
+An idle worker always tries first to extract work from the **local priority queue**. If no tasks are available, it proceeds to the **highest-level** non-empty general queue. If no work is found locally, the worker attempts to steal tasks from remote queues. Specifically, it sends a synchronous stealing request to the server thread of the next, according to the rank, MPI process and continues until an available task has been returned or all processes have been accessed. 
+
+The server thread search for work starting from local priority queue. If no work, found, it starts search for work from the **highest-level** local queue, i.e. for tasks at the outermost level of parallelism. The default task spawning policy distributes first-level tasks cyclically among the workers and submits inner-level tasks locally. Combined with task stealing, this policy favors **stealing of coarse-grain** tasks and **local execution of deeper levels of parallelism**.
+
+### Distributed Shared Memory (DSM) and On-Demand Arguments Transmission
+Optionally, torcjulia supports **Distributed Shared Memory (DSM)** via *argoDSM* and *MPI Windows*. This allows tasks with large input data or arguments to share them **directly** and significantly **reduces communication overhead** by minimizing **unnecessary data copying**. Furthermore, when task stealing is enabled, task arguments are transmitted **on-the-fly**—that is, only when a worker begins executing the corresponding task. This strategy prevents redundant data transfers, especially when a task is repeatedly moved between nodes due to stealing.
 
 
 [concurrent-futures-link]: https://docs.python.org/3/library/concurrent.futures.html#module-concurrent.futures
@@ -320,3 +355,4 @@ TORCJULIA [tasks]: average pending time=0.613 s, average execution time=1.012 s
 [MPI.jl-link]: https://juliaparallel.org/MPI.jl/stable/
 [argoDSM-link]: https://github.com/etascale/argodsm
 [PEP3148-link]: https://peps.python.org/pep-3148/
+[ConcurrentCollections-link]: https://juliaconcurrent.github.io/ConcurrentCollections.jl/stable/
