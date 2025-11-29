@@ -8,9 +8,9 @@
   * [Parallel Programming in Julia and Related Work](#parallel-programming-in-julia-and-related-work)
   * [torcjulia](#torcjulia)
 * [Installation, Usage and Testing](#installation-usage-and-testing)
-  * [installation](#installation)
-  * [usage](#usage)
-  * [testing](#testing)
+  * [Installation](#installation)
+  * [Usage](#usage)
+  * [Testing](#testing)
 
 ## About
 
@@ -78,8 +78,7 @@ Prerequisites: **Julia 1.6** or newer (recommended 1.10 – 1.11)
 
 Begin by cloning the repository to your local machine and navigate to project's root folder:
 ```bash
-git clone https://github.com/phadjido/torc_julia.git
-cd torc_julia
+git clone https://github.com/phadjido/torc_julia.git && cd torc_julia
 ``` 
 
 Now, dependencies of torcjulia can be installed using the Julia package manager. Enter the Pkg REPL mode by typing "]" in the Julia REPL and then run:
@@ -87,6 +86,13 @@ Now, dependencies of torcjulia can be installed using the Julia package manager.
 pkg> activate .
 pkg> instantiate
 ```
+
+If you intend to use **argoDSM**, after installing torcjulia you should build argoDSM by running:
+```bash
+chmod +x ./argoDSM/build.sh && ./argoDSM/build.sh
+```
+
+This ensures that argoDSM is compiled with Julia’s MPI configuration and that its shared libraries are accessible to torcjulia.
 
 >[!NOTE]
 > The main dependencies of torcjulia are ConcurrentCollections, Crayons, DataStructures, Match, MPI, and ThreadPinning. Colors, ColorScheme, Dagger, Distributions, FileIO, Images, and LoggingExtras are required by some examples and test cases.
@@ -143,13 +149,161 @@ end
 torcjulia.start(main)
 ```
 >[!NOTE]
-> As mentioned above, torcjulia is built on top of MPI. Since MPI.jl can be configured to use different MPI implementations across projects, it can sometimes be unclear which mpiexec executable is associated with a specific Julia environment. To simplify this, on Unix-based systems, MPI.jl provides a project-aware wrapper called mpiexecjl. We recommend installing mpiexecjl (`via MPI.install_mpiexecjl()`) and adding its installation directory to your PATH. This allows you to launch your scripts with the correct MPI version for each project by simply using mpiexecjl instead of mpiexec.
+> As mentioned above, torcjulia is built on top of MPI. Since MPI.jl can be configured to use different MPI implementations across projects, it can sometimes be unclear which mpiexec executable is associated with a specific Julia environment. To simplify this, on Unix-based systems, MPI.jl provides a project-aware wrapper called `mpiexecjl`. We recommend installing `mpiexecjl` (`via MPI.install_mpiexecjl()`) and adding its installation directory to your `PATH`. This allows you to launch your scripts with the correct MPI version for each project by simply using `mpiexecjl` instead of `mpiexec`.
 
 >[!IMPORTANT] 
 > When using torcjulia with multiple MPI processes (i.e., in distributed computing mode), one thread in each process acts as a server thread and does not perform work (see section Architecture). As a result, whenever you launch with `MPI.NUM_PROCS` > 1, each process must have at least two threads. In practice, this means you should set the `-t/--threads` command-line argument or the `JULIA_NUM_THREADS` environment variable to a value of 2 or greater for each process.
 
 ### Testing
+We use the file [master_worker.jl](./examples/julia/examples/master_worker.jl) to demonstrate the execution of the tasking library with multiple processes and threads. The task function takes an input value `x`, sleeps for one second, computes the square of `x`, and returns the result. The main task spawns `n_tasks` (8) tasks, which are distributed to the available workers in a round-robin fashion by default, and then calls `wait` to block until all tasks have completed. Finally, it prints the results and reports the elapsed time.
 
+Calling `torcjulia.start(main)` initializes the tasking library and runs the main application task (`main()`) on the master process (MPI rank 0).
+
+```julia
+include(joinpath(@__DIR__, "src", "torcjulia.jl"))
+import .torcjulia
+
+function work(x)
+    sleep(1)
+    y = x^2
+
+    println("work inp = $(round(x, digits = 3)), out = $(round(y, digits = 3)) \
+             on node $(torcjulia.node_id()) worker $(torcjulia.worker_id())")
+    y
+end
+
+function main()
+    ntasks = 8; inputs = 1:ntasks
+
+    t0 = time_ns() * 1e-9
+
+    tasks = [torcjulia.submit(work, x) for x in inputs]
+    torcjulia.torc_wait(tasks)
+
+    elapsed = time_ns() * 1e-9 - t0
+
+    for (i, task) in enumerate(tasks)
+        x = inputs[i]; y = torcjulia.result(task)
+        println("res: $x^2 = $y")
+    end
+
+    println("total time: $(round(elapsed, digits = 3))")
+end
+
+torcjulia.start(main)
+```
+
+#### ➛ 1 MPI Process with 1 Worker Thread
+This is similar to sequential execution, except that task functions are executed in deferred mode. No MPI communication occurs; tasks are placed directly into the local queue. When `torcjulia.torc_wait()` is called, the main task suspends, the worker scheduling loop begins, and child tasks are executed. Once all child tasks finish, the main task resumes and prints the results.
+
+```console
+$ mpiexecjl -np 1 julia --project=~/torc_julia --threads 1 master_worker.jl 
+TORCJULIA: main starts
+work inp = 1.0, out = 1.0 on node 0 worker 1
+work inp = 2.0, out = 4.0 on node 0 worker 1
+work inp = 3.0, out = 9.0 on node 0 worker 1
+work inp = 4.0, out = 16.0 on node 0 worker 1
+work inp = 5.0, out = 25.0 on node 0 worker 1
+work inp = 6.0, out = 36.0 on node 0 worker 1
+work inp = 7.0, out = 49.0 on node 0 worker 1
+work inp = 8.0, out = 64.0 on node 0 worker 1
+res: 1^2 = 1
+res: 2^2 = 4
+res: 3^2 = 9
+res: 4^2 = 16
+res: 5^2 = 25
+res: 6^2 = 36
+res: 7^2 = 49
+res: 8^2 = 64
+total time: 8.438
+TORCJULIA: node[0]: created=8, executed=8, stole=0, stolen=0, steal_attempts=0, max_queue_depth=1
+TORCJULIA [tasks]:  average pending time=3.627 s, average execution time=1.008 s
+```
+
+#### ➛ 1 MPI Processes with 2 Worker Threads
+The MPI process is initialized with two worker threads. The tasks are inserted in the local process queue and extracted and executed by the two workers.
+
+```console
+$ mpiexecjl -np 1 julia --project=~/torc_julia --threads 2 master_worker.jl 
+TORCJULIA: main starts
+work inp = 1.0, out = 1.0 on node 0 worker 2
+work inp = 2.0, out = 4.0 on node 0 worker 1
+work inp = 4.0, out = 16.0 on node 0 worker 1
+work inp = 3.0, out = 9.0 on node 0 worker 2
+work inp = 5.0, out = 25.0 on node 0 worker 1
+work inp = 6.0, out = 36.0 on node 0 worker 2
+work inp = 8.0, out = 64.0 on node 0 worker 2
+work inp = 7.0, out = 49.0 on node 0 worker 1
+res: 1^2 = 1
+res: 2^2 = 4
+res: 3^2 = 9
+res: 4^2 = 16
+res: 5^2 = 25
+res: 6^2 = 36
+res: 7^2 = 49
+res: 8^2 = 64
+total time: 4.437
+TORCJULIA: node[0]: created=8, executed=8, stole=0, stolen=0, steal_attempts=0, max_queue_depth=1
+TORCJULIA [tasks]: average pending time=1.592 s, average execution time=1.012 s
+```
+
+#### ➛ 2 MPI Processes with 1 Worker Thread each
+Two MPI processes are started, each with one worker thread and one server thread (hence -t == 2). The primary task runs on rank 0 and spawns the tasks. These tasks are then assigned cyclically to the worker threads.
+
+```console
+$ mpiexecjl -np 2 julia --project=~/torc_julia --threads 2 master_worker.jl 
+TORCJULIA: main starts
+work inp = 1.0, out = 1.0 on node 0 worker 1
+work inp = 2.0, out = 4.0 on node 1 worker 2
+work inp = 3.0, out = 9.0 on node 0 worker 1
+work inp = 4.0, out = 16.0 on node 1 worker 2
+work inp = 5.0, out = 25.0 on node 0 worker 1
+work inp = 6.0, out = 36.0 on node 1 worker 2
+work inp = 7.0, out = 49.0 on node 0 worker 1
+work inp = 8.0, out = 64.0 on node 1 worker 2
+res: 1^2 = 1
+res: 2^2 = 4
+res: 3^2 = 9
+res: 4^2 = 16
+res: 5^2 = 25
+res: 6^2 = 36
+res: 7^2 = 49
+res: 8^2 = 64
+total time: 4.448
+TORCJULIA: node[0]: created=8, executed=4, stole=0, stolen=0, steal_attempts=0, max_queue_depth=1
+TORCJULIA: node[1]: created=0, executed=4, stole=0, stolen=0, steal_attempts=0, max_queue_depth=0
+TORCJULIA [tasks]: average pending time=1.650 s, average execution time=1.008 s
+```
+>[!NOTE]
+> In contrast to Dagger and the Distributed module, note that the main process is switched to a worker and actively participates in task processing.
+
+#### ➛ 2 MPI Processes with 2 Worker Threads each (hybrid parallelism)
+There are two MPI processes, each with two worker threads. Thus, workers 1 and 2 belong to the process with rank 0, and workers 3 and 4 to rank 1. Since task distribution is performed on a per-worker basis, the first four tasks are assigned locally to node 0, while the next four are sent to node 1. As a result, each worker executes two tasks instead of eight (sequential approach), achieving approximately 4× speedup with uniform task granularity.
+
+```console
+$ mpiexecjl -np 2 julia --project=~/torc_julia --threads 3 master_worker.jl 
+TORCJULIA: main starts
+work inp = 1.0, out = 1.0 on node 0 worker 2
+work inp = 2.0, out = 4.0 on node 0 worker 1
+work inp = 4.0, out = 16.0 on node 1 worker 4
+work inp = 3.0, out = 9.0 on node 1 worker 3
+work inp = 5.0, out = 25.0 on node 0 worker 2
+work inp = 6.0, out = 36.0 on node 0 worker 1
+work inp = 7.0, out = 49.0 on node 1 worker 4
+work inp = 8.0, out = 64.0 on node 1 worker 3
+res: 1^2 = 1
+res: 2^2 = 4
+res: 3^2 = 9
+res: 4^2 = 16
+res: 5^2 = 25
+res: 6^2 = 36
+res: 7^2 = 49
+res: 8^2 = 64
+total time: 2.467
+TORCJULIA: node[0]: created=8, executed=4, stole=0, stolen=0, steal_attempts=0, max_queue_depth=1
+TORCJULIA: node[1]: created=0, executed=4, stole=0, stolen=0, steal_attempts=0, max_queue_depth=0
+TORCJULIA [tasks]: average pending time=0.613 s, average execution time=1.012 s
+```
 
 
 [concurrent-futures-link]: https://docs.python.org/3/library/concurrent.futures.html#module-concurrent.futures
