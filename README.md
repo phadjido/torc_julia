@@ -7,14 +7,17 @@
   * [Task Parallelism](#task-parallelism)
   * [Parallel Programming in Julia and Related Work](#parallel-programming-in-julia-and-related-work)
   * [torcjulia](#torcjulia)
-* [Installation](#installation)
+* [Installation, Usage and Testing](#installation-usage-and-testing)
+  * [installation](#installation)
+  * [usage](#usage)
+  * [testing](#testing)
 
 ## About
 
 ### Task Parallelism
-As the silicon semiconductor technology approaches its physical limits, the ever-growing demand for processing power has made multicore processors the de-facto standard. **Task-based parallelism** has been established as one of the two primary paradigms for code parallelization, where asynchronous tasks, whether completely decoupled or part of an algorithm, irregular or not, are launched at different levels of parallelism and distributed across the available processing units of a local machine, a cluster or a supercomputer. 
+With silicon semiconductor technology nearing its physical limits, the increasing demand for processing power has made multicore processors the de facto standard. In this context, **task-based parallelism** has been established as one of the two primary paradigms for code parallelization, where asynchronous tasks, either completely decoupled or part of an algorithm, regular or irregular, are launched at different levels of parallelism and distributed across the available processing units of a local machine, a cluster, or a supercomputer. 
 
-The runtime task scheduler takes the responsibility of assigning the spawned tasks to these units, allowing programmers to concentrate on expressing the **inherent parallelism** of algorithms without needing to consider the underlying hardware details. Therefore, as hardware and software heterogeneity continuously increases in modern parallel computing platforms, task parallelism, and more specifally **nested fork-join parallelism**, provides a simple and intuitive way to express **dynamic parallelism at a fine-grained level** across their hierarchical architectures, making it particularly well-suited for heterogeneous workloads.
+The runtime task scheduler is responsible for assigning spawned tasks to these units, allowing programmers to focus on expressing the **inherent parallelism** of algorithms without needing to consider the underlying hardware details. Therefore, as hardware and software heterogeneity increases in modern parallel computing platforms, task parallelism, and more specifally **nested fork-join parallelism**, provides a simple and intuitive way to express **dynamic parallelism at a fine-grained level** across their hierarchical architectures, making it particularly well-suited for heterogeneous workloads.
 
 Typical use cases for task-based parallelism include:
 
@@ -26,9 +29,9 @@ Typical use cases for task-based parallelism include:
 - Real-time data analytics and streaming computations
 
 ### Parallel Programming in Julia and Related Work
-Although Julia is a **flexible dynamic language**, some of its supported features such as **type inference**, **multiple dispatch** and **interoperability** along with the **just-in-time (JIT) compilation** (thanks to the **LLVM compiler** infrastructure), and optional **ahead-of-time (AOT) compilation** allow it to achieve performance close to that of traditional statically-typed languages. 
+Although Julia is a **flexible**, **dynamic** language, features such as **type inference**, **multiple dispatch**, **interoperability**, **just-in-time (JIT)** compilation using the **LLVM** compiler infrastructure, and optional **ahead-of-time (AOT)** compilation allow it to achieve performance close to traditional statically-typed languages. 
 
-Therefore, Julia provides a unified environment suitable for rapid prototyping as well as performance-critical applications, **making it one of the preferred choices for scientific computing**. It remains accessible to users familiar with high-level languages/platforms such as Python, R, and MATLAB, and, as a consequence, its user community has grown rapidly in recent years. Given its focus on high-performance computing, Julia is **inherently designed to support various parallel computing paradigms**, offering a powerful platform for developing **scalable**, **flexible** and **user-friendly task-based runtime systems**. 
+Therefore, Julia provides a unified environment suitable for both rapid prototyping and performance-critical applications, **making it a preferred choice for scientific computing**. Its dynamic nature makes it accessible for users familiar with high-level languages and platforms such as Python, R, and MATLAB. As a result, its user community has grown rapidly in recent years. With its focus on HPC, Julia is **inherently designed to support various parallel computing paradigms**, and, therefore, offers a powerful platform for developing **scalable**, **flexible** and **user-friendly** task-based runtime systems. 
 
 For **shared-memory programming**, Julia provides **multithreading** through the [Threads][Threads-link] submodule, which is included in the [Base][Base-link] standard module. Tasks are launched with the [@spawn][Threads-spawn-link] macro and their completion can be awaited using the [wait][wait-link] function. Alternatively, calling [fetch()][fetch-link] will wait for the corresponding task to complete and return its result. This makes task-based parallelism **straightforward** to implement for shared-memory programming in Julia, facilitating easy concurrency **without explicit management of thread creation and synchronization**. Threads' pinning are handled automatically by Julia’s scheduler, but libraries like [ThreadPinning][ThreadPinning-link] allow for explicit control when needed.
 
@@ -88,8 +91,64 @@ pkg> instantiate
 >[!NOTE]
 > The main dependencies of torcjulia are ConcurrentCollections, Crayons, DataStructures, Match, MPI, and ThreadPinning. Colors, ColorScheme, Dagger, Distributions, FileIO, Images, and LoggingExtras are required by some examples and test cases.
 
+### Usage
 
+Once installed, torcjulia can be loaded using:
 
+```julia
+include(joinpath(@__DIR__, "src", "torcjulia.jl"))
+```
+where the path points to the directory containing the module’s source file.
+
+>[!WARNING]
+> Adjust the include path according to your project’s directory structure.
+
+Run the follow simple example to become familiar with how torcjulia exposes task-based parallelism:
+
+```julia
+include(joinpath(@__DIR__, "src", "torcjulia.jl"))
+import .torcjulia
+
+function add1(x::Int)
+    x + 1
+end
+
+function add2(f::torcjulia.TorcTask)
+    torcjulia.result(f) + 2
+end
+
+function compute_sum(f1::torcjulia.TorcTask, f2::torcjulia.TorcTask, f3::torcjulia.TorcTask)
+    torcjulia.result(f1) + torcjulia.result(f2) + torcjulia.result(f3)
+end
+
+function main()
+    init_value = 5
+
+    future_1 = torcjulia.submit(add1, init_value)
+
+    # future_2 depends on future_1. Therefore, future_2 will only execute after future_1 is completed
+    future_2 = torcjulia.submit(add2, future_1)
+
+    future_3 = torcjulia.submit(add1, init_value - 1)
+
+    # future_4 depends on future_1, future_2 and future_3. It will execute after all three tasks are completed
+    future_4 = torcjulia.submit(compute_sum, future_1, future_2, future_3)
+
+    # wait for future_4 to complete
+    torcjulia.torc_wait([future_4])
+
+    println("Total sum: $(torcjulia.result(future_4))") # Total sum -> 6 + 8 + 5 = 19
+end
+
+torcjulia.start(main)
+```
+>[!NOTE]
+> As mentioned above, torcjulia is built on top of MPI. Since MPI.jl can be configured to use different MPI implementations across projects, it can sometimes be unclear which mpiexec executable is associated with a specific Julia environment. To simplify this, on Unix-based systems, MPI.jl provides a project-aware wrapper called mpiexecjl. We recommend installing mpiexecjl (`via MPI.install_mpiexecjl()`) and adding its installation directory to your PATH. This allows you to launch your scripts with the correct MPI version for each project by simply using mpiexecjl instead of mpiexec.
+
+>[!IMPORTANT] 
+> When using torcjulia with multiple MPI processes (i.e., in distributed computing mode), one thread in each process acts as a server thread and does not perform work (see section Architecture). As a result, whenever you launch with `MPI.NUM_PROCS` > 1, each process must have at least two threads. In practice, this means you should set the `-t/--threads` command-line argument or the `JULIA_NUM_THREADS` environment variable to a value of 2 or greater for each process.
+
+### Testing
 
 
 
