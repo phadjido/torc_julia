@@ -15,7 +15,6 @@ import Base: get
 using ThreadPinning
 using ConcurrentCollections
 using DataStructures
-using InteractiveUtils
 
 using Match
 using Printf
@@ -549,7 +548,7 @@ function handle_completed_task(task::Dict{Symbol, Any})
             
             !isnothing(task[:callback]) ? exec_task_callback(task) : nothing
 
-            task[:state] = completed
+            lock(completed_tasks_lock); task[:state] = completed; unlock(completed_tasks_lock)
 
             for task in task[:dependent]
                 Threads.atomic_sub!(task[:deps], UInt(1))
@@ -1028,12 +1027,16 @@ function _capture_args_deps(task::Dict{Symbol, Any})
         end
         
         if x isa TorcTask
-            if x.desc[:state] != :completed
-                deps += 1
-                lock(dependent_tasks_lock)
-                push!(x.desc[:dependent], task)
-                unlock(dependent_tasks_lock)
-                Threads.atomic_add!(task[:deps], UInt(1))
+            lock(completed_tasks_lock) do
+                if x.desc[:state] != completed
+                    deps += 1
+
+                    lock(dependent_tasks_lock) do
+                        push!(x.desc[:dependent], task)
+                    end
+
+                    Threads.atomic_add!(task[:deps], UInt(1))
+                end
             end
         elseif x isa AbstractArray || x isa Tuple
             foreach(_scan, x)  
