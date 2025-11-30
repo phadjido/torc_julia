@@ -1211,7 +1211,7 @@ function spmd(func, args...; counted = true, return_completed = true, kwargs...)
 end
 
 """
-    torc_map(func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args =s (), kwargs...)
+    torc_map(func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)
 
 Parallel version of `map` that applies `func` to elements from `iterables`
 
@@ -1257,7 +1257,8 @@ function torc_map(func, iterables...; chunksize::Union{Int, Nothing} = nothing, 
     _waitall(false)
     
     results = [result(t) for t in futures]
-    chunksize == 1 ? results : vcat(results...)
+    flat = chunksize == 1 ? results : vcat(results...)
+    reshape(flat, size(iterables[1])...)    
 end
 
 """
@@ -1561,7 +1562,7 @@ function torc_reduce(func, data; chunksize::Union{Int, Nothing} = nothing, direc
 end
 
 """
-    torc_mapReduce(map_func, reduce_func, iterables...; chunksize = nothing, qid = -1,
+    torc_mapReduce(map_func, reduce_func, iterables...; chunksize = nothing, direction = :column, mode = "1d", qid = -1,
                    counted = true, forced_node = false, priority = TaskPriority.low,
                    args = (), kwargs...)
 
@@ -1574,6 +1575,8 @@ Parallel map-reduce operation: applies `map_func` to `iterables` and then reduce
 
 # Keyword Arguments
 - `chunksize`: number of elements per task (auto-calculated if `nothing`)
+- `direction`: `:column` or `:row` for reduction  
+- `mode`: `"1d"` or `"2d"` reduction mode  
 - `qid`: target MPI node (default: round-robin)
 - `counted`: track spawned tasks in runtime statistics
 - `forced_node`: pin tasks to the specified `qid`
@@ -1588,7 +1591,8 @@ aggregating with `reduce_func`
 data = [1, 2, 3, 4]
 torc_mapReduce(x -> x^2, +, data)  # returns 30 (sum of squares)
 """
-function torc_mapReduce(map_func, reduce_func, iterables...; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
+function torc_mapReduce(map_func, reduce_func, iterables...; chunksize::Union{Int, Nothing} = nothing, 
+                            direction::Symbol = :column, mode::String = "1d", qid::Int = -1, 
                             counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                             args::Tuple = (), kwargs...)
     chunksize = something(chunksize, max(cld(length(iterables[1]), ctx[].num_procs * TORC_NUM_WORKERS), 1))
@@ -1597,8 +1601,8 @@ function torc_mapReduce(map_func, reduce_func, iterables...; chunksize::Union{In
     map_items = torc_map(map_func, iterables...; chunksize = chunksize, qid = qid, counted = counted, forced_node = forced_node,
                          priority = priority, args = args, kwargs...)
     # 2 -> reduce
-    torc_reduce(reduce_func, map_items; chunksize = chunksize, qid = qid, counted = counted, forced_node = forced_node,
-                priority = priority, args = args, kwargs...)
+    torc_reduce(reduce_func, map_items; chunksize = chunksize, direction = direction, mode = mode, qid = qid, counted = counted,
+                forced_node = forced_node, priority = priority, args = args, kwargs...)
 end
 
 """
