@@ -19,6 +19,13 @@
   * [Task Assignment](#task-assignment)
   * [Distributed Shared Memory (DSM) and On-Demand Arguments Transmission](#distributed-shared-memory-dsm-and-on-demand-arguments-transmission)
 * [Application Programming Interface (API)](#application-programming-interface-api)
+  * [Runtime Engine Setup](#runtime-engine-setup)
+  * [Environmental Variables](#environment-variables)
+  * [Low-level Application Setup](#low-level-application-setup)
+  * [Task Management Routines](#task-management-routines)
+  * [SIMD Programming Model with MPI](#simd-programming-model-with-mpi)
+  * [Parallel Algorithmic Skeletons](#parallel-algorithmic-skeletons)
+  * [Auxiliary Functions](#auxiliary-functions)
 
 
 ## About
@@ -362,15 +369,47 @@ The internal architecture of the *torcjulia* task-based engine is illustrated in
 
 ## Application Programming Interface (API)
 
-### Task management routines
+### Runtime Engine Setup
+
+- `start(func; MPI_finalize = true)`: Initializes the runtime engine and launches `func` as the primary application task on the MPI process with rank 0. When `func()` completes, the runtime engine is shut down. If the boolean parameter `MPI_finalize` is `true` (default), the underlying MPI environment is finalized as well; otherwise, MPI remains active. This design allows the library to be started and stopped multiple times within a single application without problems.
+
+### Environment Variables
+
+- `TORC_STEALING`: `Bool` parameter that controls whether task stealing between nodes is enabled. The default value is `false`.
+
+- `TORC_SERVER_YIELDTIME`: `Float64` parameter specifying how many seconds an idle server thread will sleep, releasing the corresponding processor. Default value is `0.01`.
+
+- `TORC_WORKER_YIELDTIME`: `Float64` parameter specifying how many seconds an idle worker thread will sleep, releasing the corresponding processor. Default value is `0.01`.
+
+###  Low-level Application Setup
+
+- `init()`: Initializes the task-based runtime engine.
+
+- `launch(func)`: Launches the function `func` as the primary application task on the MPI process with rank 0. This is a collective operation that must be invoked by all MPI processes.
+
+- `torc_finalize(MPI_finalize)`: Shuts down the runtime engine and, if the boolean parameter `MPI_finalize` is `true`, also finalizes the MPI environment.
+
+### Task Management Routines
 
 - `submit(func, args...; qid = -1, callback = nothing, async_callback = true, counted = true, forced_node = false, priority = TaskPriority.low, kwargs...)`: Submits a new task for asynchronous execution of the function `func` with the given positional (`args`) and keyword (`kwargs`) arguments. The task is assigned to the node with MPI rank `qid`. If qid is set to -1, tasks are distributed **cyclically** across all processes.
   - The optional `callback` function is invoked on the rank that submitted the task when the task completes and its results are available. Depending on the value of `async_callback`, the callback is either executed **immediately** (`true`) or scheduled for** asynchronous execution** (`false`).
   - The boolean parameter `counted` determines whether the submitted task is included in the runtime statistics maintained by torcjulia.
   - The `forced_node` parameter controls whether a task, once assigned to a node, can be stolen by a worker from another node. By default, this is set to `false`, allowing task stealing across nodes.
-  - The `priority` parameter sets the priority of the submitted task (**low**, **medium**, or **high**) as in [Kokkos][Kokkos-link]. The default is low, meaning the task has no special priority 
+  - The `priority` parameter sets the priority of the submitted task (**low**, **medium**, or **high**) as in [Kokkos][Kokkos-link]. The default is low, meaning the task has no special priority
 
-- `torc_map(func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Parallel version of map that applies `func` with the given positional (`args`) and keyword (`kwargs`) arguments to elements from one or more input `iterables`. When multiple `iterables` are provided, `func` is applied to tuples of corresponding elements, just like the built-in [Python map][Python-map-link].
+- `torc_wait(tasks = nothing; return_completed = false)`: The current task waits for the completion of the specified (child) tasks (a vector of `TorcTask` objects). If `tasks` is not provided, waits for all its child tasks to finish. While waiting, the underlying worker thread is released and may execute other tasks (see [Architecture](#architecture)). If `return_completed` is `true`, returns a vector with the completed tasks.
+
+### SIMD Programming Model with MPI
+
+- `spmd(func, args...; counted = true, return_completed = true, kwargs...)`: Executes function `func` with the given positional (`args`) and keyword (`kwargs`) arguments on all MPI processes. It allows for dynamic switching from the master-worker to the SPMD execution mode, allowing thus legacy MPI code to be used within the function. Therefore, the use of torcjulia’s runtime engine does not preclude running the traditional SPMD model of MPI. 
+  - The boolean parameter `counted` determines whether the spawned tasks are tracked in runtime statistics.
+  - The boolean parameter `return_completed` specifies whether to return the list of completed tasks after execution.
+
+
+### Parallel Algorithmic Skeletons
+
+- `torc_map(func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Parallel version of map that applies `func` with the given positional (`args`) and keyword (`kwargs`) arguments to elements from one or more input `iterables` (e.g., arrays, ranges, or any iterable collection). When multiple `iterables` are provided, `func` is applied to tuples of corresponding elements, just like the built-in Julia [map][Julia-map-link] and Python [map][Python-map-link]. 
+  - Returns a vector with the results of all tasks.
   - The `chunksize` parameter sets the number of elements assigned to each task. If set to `nothing`, the chunk size is automatically determined as the total number of elements divided by the number of available workers.
   - The `qid` parameter specifies the target MPI node; by default, tasks are distributed in a round-robin fashion.
   - The boolean parameter `counted` determines whether spawned tasks are tracked in runtime statistics.
@@ -380,21 +419,21 @@ The internal architecture of the *torcjulia* task-based engine is illustrated in
 >[!NOTE]
 > For the remaining algorithmic skeletons, input parameters that are identical to those described here are not discussed in detail.
 
-- `torc_starmap(func, iterable; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Parallel version of Python's [itertools.starmap][starmap-link], applying `func` to each element of `iterable` by unpacking its contents as arguments to `func`.
+- `torc_starmap(func, iterable; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Parallel version of Python's [itertools.starmap][starmap-link], applying `func` to each element of `iterable` by unpacking its contents as arguments to `func`. Returns a vector with the results of all tasks.
 
 - `torc_map_async(func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, callback = nothing, args = (), kwargs...)`: Applies `func` to each element of the zipped `iterables` asynchronously (similar to Python's [multiprocessing][multiprocessing-link].Pool.**map_async**).
-  - Returns an `AsyncResult` object. To manage this object, the `ready` and `get` methods are supported, following the interface of the corresponding [Python functions][AsyncResult-link].
+  - Returns an `AsyncResult` object. The `ready` and `get` methods allow you to monitor task progress and retrieve results, following the interface of the corresponding [Python functions][AsyncResult-link]. 
   - The `callback` function (default: `nothing`), if provided, is invoked with the results after all tasks have completed.
 
-- `torc_starmap_async(func, iterable; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, callback = nothing, args = (), kwargs...)`: Similar to `torc_map_async`, but expects an iterable of argument tuples and applies `func` to each tuple (as in Python's [multiprocessing][multiprocessing-link].Pool.**starmap_async**).
+- `torc_starmap_async(func, iterable; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, callback = nothing, args = (), kwargs...)`: Similar to `torc_map_async`, but expects an iterable of argument tuples and applies `func` to each tuple (as in Python's [multiprocessing][multiprocessing-link].Pool.**starmap_async**). Returns an `AsyncResult` object.
 
-- `torc_reduce(func, data; chunksize = nothing, direction = :column, mode = "1d", qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Parallel associative reduction (using the associative function `func`) across the elements of a vector or matrix. Supports both 1D and 2D reductions, with optional row-wise or column-wise operations for matrices. 
-  - The `direction` parameter selects the axis for reduction in matrices (:column for column-wise, :row for row-wise).
+- `torc_reduce(func, data; chunksize = nothing, direction = :column, mode = "1d", qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Parallel associative reduction (using the associative function `func`) across the elements of a vector or matrix. It is similar to the [reduce][julia-reduce-link] function of Julia. Supports both 1D and 2D reductions. 
+  - The `direction` parameter selects the axis for reduction in matrices (:column for column-wise, :row for row-wise). used only for "1d" reductions.
   - The `mode` parameter determines the output for matrices: "1d" reduces along the specified axis and returns a vector, while "2d" reduces across both axes and returns a scalar.
 
-- `torc_mapReduce(map_func, reduce_func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Parallel map-reduce operation: applies `map_func` to `iterables` and then reduces the results with `reduce_func`.
+- `torc_mapReduce(map_func, reduce_func, iterables...; chunksize = nothing, direction = :column, mode = "1d", qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Parallel map-reduce operation: applies `map_func` to `iterables` and then reduces the results with `reduce_func`, supporting both 1D (column-, or row-wise) and 2D reductions. It is similar to the [mapreduce][julia-mapReduce-link] function of Julia.
 
-- `torc_filter(func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Parallel equivalent of [Python’s filter][filter-link], returning elements from `iterables` where `func` returns `true`.
+- `torc_filter(func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Parallel equivalent of Julia's built-in [filter][julia-filter-link] and Python’s built-in [filter][filter-link], returning elements from `iterables` where `func` returns `true`.
 
 - `torc_mapPairs(func, xs, ys; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Applies `func` in parallel to all pairs `(x, y)` from vectors `xs` and `ys`.
 
@@ -404,6 +443,48 @@ The internal architecture of the *torcjulia* task-based engine is illustrated in
 
   - The `mode` parameter specifies whether to perform an "inclusive" (default) or "exclusive" scan.
   - The `identity` parameter is only used for "exclusive" scans and sets the starting value for the reduction; if not provided, the default is 0.
+
+### Distributed Shared Memory with MPI and argoDSM
+
+For **Distributed Shared Memory (DSM)**, *torcjulia* offers two options: support via *MPI Shared Windows* and support via *argoDSM*. The former is available only when running *torcjulia* on a single machine, while the latter allows inter-node (multi-node) shared memory.
+
+Τo facilitate shared memory access between MPI processes on the same node, *torcjulia* provides the following function:
+
+- `shm_alloc(dim, T)`: Allocates and returns a shared memory array of type `T` with dimensions `dim`. Synchronization and coordination between MPI processes for accessing the shared memory region are managed internally by *torcjulia*. 
+
+To utilize DSM via *argoDSM*, *torcjulia* provides the following function:
+
+- `argo_dsm_alloc(dim, T)`: Allocates and returns a DSM array of type `T` with dimensions `dim`, accessible by all participating MPI processes. Coordination and memory allocation across processes are handled internally by *torcjulia*.
+
+Also, the functions `torc_argo_barrier(tag)`, `torc_argo_number_of_nodes()`, and `torc_argo_node_id()` are provided as convenient wrappers for core argoDSM routines.
+
+
+
+
+### Auxiliary Functions
+
+- `node_id()`: Returns the rank of the calling MPI process. 
+
+- `num_nodes()`: Returns total number of MPI processes.
+
+- `num_workers()`: Returns the total number of worker threads.
+
+- `num_local_workers()`: Returns the total number of worker threads per MPI process.
+
+- `worker_id()`: Returns the global id of the calling worker thread. For example, if the runtime engine is launched with 2 MPI processes and 4 worker threads per process, then calling this function from the third thread of the MPI process with rank 1 will return 1 * 4 + 3 = 7.
+
+- `worker_local_id()`: Returns the local id of the calling worker thread within its MPI process.
+
+>[!NOTE]
+> In Julia, unlike most other languages, thread IDs in the *Threads* module start from 1 by convention, not from 0. For this reason, *torcjulia* follows the same convention.
+
+- `enable_stealing()`: Activates the task stealing mechanism.
+
+- `disable_stealing()`: Deactivates the task stealing mechanism.
+
+- `set_logger_level(level)`: Sets the minimum logging level for *torcjulia’s* logger. Valid options for `level` are `Debug`, `Info`, `Warn`, `Error`, and `Fatal`.
+
+- `gettime`(): Returns current time in seconds.
 
 
 
@@ -430,3 +511,7 @@ The internal architecture of the *torcjulia* task-based engine is illustrated in
 [multiprocessing-link]: https://docs.python.org/3/library/multiprocessing.html
 [AsyncResult-link]: https://docs.python.org/3/library/multiprocessing.html#multiprocessing.pool.AsyncResult
 [filter-link]: https://docs.python.org/3/library/functions.html#filter
+[julia-map-link]: https://docs.julialang.org/en/v1/base/collections/#Base.map
+[julia-filter-link]: https://docs.julialang.org/en/v1/base/collections/#Base.filter
+[julia-reduce-link]: https://docs.julialang.org/en/v1/base/collections/#Base.reduce-Tuple{Any,%20AbstractArray}
+[julia-mapReduce-link]: https://docs.julialang.org/en/v1/base/collections/#Base.mapreduce-Tuple{Any,%20Any,%20Any}
