@@ -18,6 +18,8 @@
   * [Task Distribution and Server Thread](#task-distribution-and-server-thread)
   * [Task Assignment](#task-assignment)
   * [Distributed Shared Memory (DSM) and On-Demand Arguments Transmission](#distributed-shared-memory-dsm-and-on-demand-arguments-transmission)
+* [Application Programming Interface (API)](#application-programming-interface-api)
+
 
 ## About
 
@@ -358,6 +360,54 @@ The internal architecture of the *torcjulia* task-based engine is illustrated in
     <em><i>Figure 1: Architecture of torcjulia</i></em>
 </p>
 
+## Application Programming Interface (API)
+
+### Task management routines
+
+- `submit(func, args...; qid = -1, callback = nothing, async_callback = true, counted = true, forced_node = false, priority = TaskPriority.low, kwargs...)`: Submits a new task for asynchronous execution of the function `func` with the given positional (`args`) and keyword (`kwargs`) arguments. The task is assigned to the node with MPI rank `qid`. If qid is set to -1, tasks are distributed **cyclically** across all processes.
+  - The optional `callback` function is invoked on the rank that submitted the task when the task completes and its results are available. Depending on the value of `async_callback`, the callback is either executed **immediately** (`true`) or scheduled for** asynchronous execution** (`false`).
+  - The boolean parameter `counted` determines whether the submitted task is included in the runtime statistics maintained by torcjulia.
+  - The `forced_node` parameter controls whether a task, once assigned to a node, can be stolen by a worker from another node. By default, this is set to `false`, allowing task stealing across nodes.
+  - The `priority` parameter sets the priority of the submitted task (**low**, **medium**, or **high**) as in [Kokkos][Kokkos-link]. The default is low, meaning the task has no special priority 
+
+- `torc_map(func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Parallel version of map that applies `func` with the given positional (`args`) and keyword (`kwargs`) arguments to elements from one or more input `iterables`. When multiple `iterables` are provided, `func` is applied to tuples of corresponding elements, just like the built-in [Python map][Python-map-link].
+  - The `chunksize` parameter sets the number of elements assigned to each task. If set to `nothing`, the chunk size is automatically determined as the total number of elements divided by the number of available workers.
+  - The `qid` parameter specifies the target MPI node; by default, tasks are distributed in a round-robin fashion.
+  - The boolean parameter `counted` determines whether spawned tasks are tracked in runtime statistics.
+  -  The `forced_node` parameter pins tasks to the specified qid, preventing them from being stolen by other nodes.
+  - The `priority` parameter sets the priority of the submitted tasks.
+
+>[!NOTE]
+> For the remaining algorithmic skeletons, input parameters that are identical to those described here are not discussed in detail.
+
+- `torc_starmap(func, iterable; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Parallel version of Python's [itertools.starmap][starmap-link], applying `func` to each element of `iterable` by unpacking its contents as arguments to `func`.
+
+- `torc_map_async(func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, callback = nothing, args = (), kwargs...)`: Applies `func` to each element of the zipped `iterables` asynchronously (similar to Python's [multiprocessing][multiprocessing-link].Pool.**map_async**).
+  - Returns an `AsyncResult` object. To manage this object, the `ready` and `get` methods are supported, following the interface of the corresponding [Python functions][AsyncResult-link].
+  - The `callback` function (default: `nothing`), if provided, is invoked with the results after all tasks have completed.
+
+- `torc_starmap_async(func, iterable; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, callback = nothing, args = (), kwargs...)`: Similar to `torc_map_async`, but expects an iterable of argument tuples and applies `func` to each tuple (as in Python's [multiprocessing][multiprocessing-link].Pool.**starmap_async**).
+
+- `torc_reduce(func, data; chunksize = nothing, direction = :column, mode = "1d", qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Parallel associative reduction (using the associative function `func`) across the elements of a vector or matrix. Supports both 1D and 2D reductions, with optional row-wise or column-wise operations for matrices. 
+  - The `direction` parameter selects the axis for reduction in matrices (:column for column-wise, :row for row-wise).
+  - The `mode` parameter determines the output for matrices: "1d" reduces along the specified axis and returns a vector, while "2d" reduces across both axes and returns a scalar.
+
+- `torc_mapReduce(map_func, reduce_func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Parallel map-reduce operation: applies `map_func` to `iterables` and then reduces the results with `reduce_func`.
+
+- `torc_filter(func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Parallel equivalent of [Python’s filter][filter-link], returning elements from `iterables` where `func` returns `true`.
+
+- `torc_mapPairs(func, xs, ys; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Applies `func` in parallel to all pairs `(x, y)` from vectors `xs` and `ys`.
+
+- `torc_mapPairsReduce(map_func, reduce_func, xs, ys; chunksize = nothing, direction = :column, mode = "1d", qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Parallel map-reduce over all pairs. Applies `map_func` to every pair `(x, y)` with `x` from `xs` and `y` from `ys`, then combines the results using `reduce_func`, supporting both 1D (column-, or row-wise) and 2D reductions.
+
+- `torc_scan(func, data; chunksize = nothing, mode = "inclusive", identity = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)`: Compute the parallel prefix scan (cumulative reduction) of a vector `data` using the associative function `func`.
+
+  - The `mode` parameter specifies whether to perform an "inclusive" (default) or "exclusive" scan.
+  - The `identity` parameter is only used for "exclusive" scans and sets the starting value for the reduction; if not provided, the default is 0.
+
+
+
+
 
 [concurrent-futures-link]: https://docs.python.org/3/library/concurrent.futures.html#module-concurrent.futures
 [Threads-link]: https://docs.julialang.org/en/v1/base/multi-threading/
@@ -374,3 +424,9 @@ The internal architecture of the *torcjulia* task-based engine is illustrated in
 [argoDSM-link]: https://github.com/etascale/argodsm
 [PEP3148-link]: https://peps.python.org/pep-3148/
 [ConcurrentCollections-link]: https://juliaconcurrent.github.io/ConcurrentCollections.jl/stable/
+[Kokkos-link]: https://github.com/kokkos/kokkos
+[Python-map-link]: https://docs.python.org/3/library/functions.html#map
+[starmap-link]: https://docs.python.org/3/library/itertools.html#itertools.starmap
+[multiprocessing-link]: https://docs.python.org/3/library/multiprocessing.html
+[AsyncResult-link]: https://docs.python.org/3/library/multiprocessing.html#multiprocessing.pool.AsyncResult
+[filter-link]: https://docs.python.org/3/library/functions.html#filter
