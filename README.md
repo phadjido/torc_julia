@@ -25,7 +25,9 @@
   * [Task Management Routines](#task-management-routines)
   * [SIMD Programming Model with MPI](#simd-programming-model-with-mpi)
   * [Parallel Algorithmic Skeletons](#parallel-algorithmic-skeletons)
+  * [Distributed Shared Memory with MPI and argoDSM](#distributed-shared-memory-with-mpi-and-argodsm)
   * [Auxiliary Functions](#auxiliary-functions)
+* [Examples](#examples)
 
 
 ## About
@@ -80,7 +82,7 @@ The key features of the proposed task-based runtime system are as follows:
 
 - Automatically detects and handles data dependencies between tasks 
 
-- Supports inter-process communication via explicit MPI calls or Distributed Shared Memory: MPI Windows are used for intra-node (single-node) cases, while [argoDSM][argoDSM-link] integration allows inter-node (multi-node) shared memory. All associated complexity is fully abstracted from the user
+- Supports inter-process communication via explicit MPI calls or Distributed Shared Memory: *MPI Shared Windows* are used for intra-node (single-node) cases, while [argoDSM][argoDSM-link] integration allows inter-node (multi-node) shared memory. All associated complexity is fully abstracted from the user
 
 - Allows direct switching to the typical SPMD execution mode that is natively supported by MPI
 
@@ -352,7 +354,7 @@ An idle worker always tries first to extract work from the **local priority queu
 The server thread search for work starting from local priority queue. If no work, found, it starts search for work from the **highest-level** local queue, i.e. for tasks at the outermost level of parallelism. As mentioned above, the default task spawning policy distributes first-level tasks cyclically among the workers and submits inner-level tasks locally. Combined with task stealing, this policy favors **stealing of coarse-grain** tasks and **local execution of deeper levels of parallelism**.
 
 ### Distributed Shared Memory (DSM) and On-Demand Arguments Transmission
-Optionally, torcjulia supports also one-sided communication via **Distributed Shared Memory (DSM)** using *argoDSM* (page-based) and *MPI Windows*. This allows tasks with large input data or arguments to share them **directly** and significantly **reduces communication overhead** by minimizing **unnecessary data copying**. For both *argoDSM* and *MPI Windows*, torcjulia provides high-level functions that hide all low-level implementation details from the user.
+Optionally, torcjulia supports also one-sided communication via **Distributed Shared Memory (DSM)** using *argoDSM* (page-based) and *MPI Windows*. This allows tasks with large input data or arguments to share them **directly** and significantly **reduces communication overhead** by minimizing **unnecessary data copying**. For both *argoDSM* and *MPI Shared Windows*, torcjulia provides high-level functions that hide all low-level implementation details from the user.
 
 Furthermore, when task stealing is enabled, task arguments are transmitted **on-the-fly**—that is, only when a worker begins executing the corresponding task. This strategy prevents redundant data transfers, especially when a task is repeatedly moved between nodes due to stealing.
 
@@ -456,20 +458,17 @@ To utilize DSM via *argoDSM*, *torcjulia* provides the following function:
 
 - `argo_dsm_alloc(dim, T)`: Allocates and returns a DSM array of type `T` with dimensions `dim`, accessible by all participating MPI processes. Coordination and memory allocation across processes are handled internally by *torcjulia*.
 
-Also, the functions `torc_argo_barrier(tag)`, `torc_argo_number_of_nodes()`, and `torc_argo_node_id()` are provided as convenient wrappers for core argoDSM routines.
-
-
-
+Also, the functions `torc_argo_barrier(tag)`, `torc_argo_number_of_nodes()`, and `torc_argo_node_id()` are provided as convenient wrappers for core *argoDSM* routines.
 
 ### Auxiliary Functions
 
 - `node_id()`: Returns the rank of the calling MPI process. 
 
-- `num_nodes()`: Returns total number of MPI processes.
+- `num_nodes()`: Returns the total number of MPI processes.
 
 - `num_workers()`: Returns the total number of worker threads.
 
-- `num_local_workers()`: Returns the total number of worker threads per MPI process.
+- `num_local_workers()`: Returns the number of worker threads per MPI process.
 
 - `worker_id()`: Returns the global id of the calling worker thread. For example, if the runtime engine is launched with 2 MPI processes and 4 worker threads per process, then calling this function from the third thread of the MPI process with rank 1 will return 1 * 4 + 3 = 7.
 
@@ -486,7 +485,169 @@ Also, the functions `torc_argo_barrier(tag)`, `torc_argo_number_of_nodes()`, and
 
 - `gettime`(): Returns current time in seconds.
 
+## Examples
 
+### Submit and Wait
+
+The primary task (user-provided `main` function) spawns and distributes cyclically `ntasks` tasks to the available workers, waits for their completion and finally prints the computed results.
+
+```julia
+include(joinpath(@__DIR__, "src", "torcjulia.jl"))
+import .torcjulia
+
+function work(x)
+    x^2
+end
+
+function main()
+    n_tasks = 10; data = 1:n_tasks
+    futures = [torcjulia.submit(work, x) for x in data]
+
+    torcjulia.torc_wait(futures)
+
+    for (i, fut) in enumerate(futures)
+        res = torcjulia.result(fut)
+        println("$(data[i]) -> $res")
+    end
+end
+
+torcjulia.start(main)   
+```
+
+### Parallel Map
+
+Equivalent to the previous example, but this time using the `torc_map` function.
+
+```julia
+include(joinpath(@__DIR__, "src", "torcjulia.jl"))
+import .torcjulia
+
+function work(x)
+    x^2
+end
+
+function main()
+    n_tasks = 10; data = 1:n_tasks
+    results = torcjulia.torc_map(work, data)
+
+    for (i, res) in enumerate(results)
+        println("$(data[i]) -> $res")
+    end
+end
+
+torcjulia.start(main)  
+```
+
+### Parallel Asynchronous Map
+Equivalent to the previous example, but this time tasks are executed asynchronously using `torc_map_async`. 
+
+Each task executes the `work` function, which sleeps for `0.3` seconds before returning the square of its input. The sleep call is included to simulate a time-consuming computation and to better illustrate asynchronous behavior: while tasks are being processed in parallel, the main thread of master process continues executing `master_work()` without waiting for all tasks to finish.
+
+A `callback` function is provided to `torc_map_async`, which will print the total sum of all task results once they have completed. After `master_work()` finishes, the main thread waits for the completion of all tasks by calling `get(results)`, then prints each individual result.
+
+```julia
+include(joinpath(@__DIR__, "src", "torcjulia.jl"))
+import .torcjulia
+
+function work(x)
+    sleep(0.3)
+    x^2
+end
+
+function master_work()
+   println("Main thread of master MPI process is doing some work here while tasks are being processed.")
+end
+
+function main()
+    n_tasks = 10; data = 1:n_tasks
+    results = torcjulia.torc_map_async(work, data; callback = r -> println("Total sum: $(sum(r))"))
+
+    println("Main thread of the master MPI process has submitted all tasks and now proceeds to call master_work()," *
+            "while the worker threads work on completing the submitted tasks.")
+    
+    master_work(); println("Main thread of master MPI process finished its work and now waits for the completion of spawned tasks.")
+    results = torcjulia.get(results)
+    
+    for (i, res) in enumerate(results)
+        println("$(data[i]) -> $res")
+    end
+end
+
+torcjulia.start(main)   
+```
+
+### Callback
+
+`n_tasks` tasks are spawned and executed by the available worker threads. When a task completes, it is passed as argument to a callback task that is executed by the worker threads of the node (process) where the parent task is active.
+
+```julia
+include(joinpath(@__DIR__, "..", "..", "src", "torcjulia.jl"))
+import .torcjulia
+
+function cb(task)
+    arg = torcjulia.result(task); local_thread_id = torcjulia.worker_local_id()
+    println("thread $local_thread_id on node $(torcjulia.node_id()): callback called with arg $arg")
+end
+
+function work(x)
+    y = x^2; local_thread_id = torcjulia.worker_local_id()
+    println("thread $local_thread_id on node $(torcjulia.node_id()): work inp = $x, out = $y")
+    y
+end
+
+function main()
+    n_tasks = 4; data = 1:n_tasks
+
+    futures = [torcjulia.submit(work, x; callback = cb, async_callback = false) for x in data]
+    torcjulia.torc_wait(futures)
+
+    for fut in futures
+        res = torcjulia.result(fut)
+        println("Received: $(torcjulia.input(fut))^2 = $res")
+    end
+end
+
+torcjulia.start(main)  
+```
+
+### Task Dependencies
+
+This example demonstrates task dependencies in *torcjulia*. When submitting `futC`, which depends on the results of `futA` and `futB`, the *torcjulia* runtime engine automatically detects this dependency. It suspends the execution of `futC` until both of the other tasks have finished. Only then does it schedule and run the dependent task. This way, all task dependencies are respected automatically without any manual synchronization by the user.
+
+
+```julia
+include(joinpath(@__DIR__, "src", "torcjulia.jl"))
+import .torcjulia
+
+function workA(x)
+  x^2
+end
+
+function workB(x)
+  x^3
+end
+
+function combine(a, b)
+  torcjulia.result(a) + torcjulia.result(b)
+end
+
+function main()
+    x = 5
+
+    futA = torcjulia.submit(workA, x)
+    futB = torcjulia.submit(workB, x)
+
+    futC = torcjulia.submit(combine, futA, futB)
+
+    torcjulia.torc_wait([futC])
+
+    println("x^2  = ", torcjulia.result(futA))
+    println("x^3  = ", torcjulia.result(futB))
+    println("sum  = ", torcjulia.result(futC))
+end
+
+torcjulia.start(main)
+```
 
 
 
