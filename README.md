@@ -15,7 +15,8 @@
   * [Testing](#testing)
 * [Architecture](#architecture)
   * [Task Queues and Task Stealing Mechanism](#task-queues-and-task-stealing-mechanism)
-  * [Task Assignment and Server Thread](#task-assignment-and-server-thread)
+  * [Task Distribution and Server Thread](#task-distribution-and-server-thread)
+  * [Task Assignment](#task-assignment)
   * [Distributed Shared Memory (DSM) and On-Demand Arguments Transmission](#distributed-shared-memory-dsm-and-on-demand-arguments-transmission)
 
 ## About
@@ -315,15 +316,11 @@ As previously mentioned, the task-based engine of torcjulia is designed to suppo
 
 ### Task Queues and Task Stealing Mechanism
 
-- Each MPI process maintains several **general-purpose queues**, where non-priority tasks are inserted according to the **level of parallelism they are spawned from**, as well as a single **priority queue**. Worker threads extract tasks from these queues, always respecting task priorities. General-purpose tasks at the same level are scheduled in **FIFO** order, whereas tasks from higher (*coarser-grained*) levels are prioritized across levels. All queues are implemented using data structures from the *ConcurrentCollections* module, ensuring **thread safety** and efficient concurrent access.
-
-- The **main thread of each process** (including the master process) also **participates in task execution**. This behavior distinguishes torcjulia from Julia’s two primary engines for distributed computing: the built-in Distributed module and the Dagger package.
-
-- During task submission and assignment, torcjulia uses an **internal mechanism to detect task-level dependencies** and dynamically adapts scheduling to (a) maximize worker utilization and (b) satisfy all dependencies.
+- Each MPI process maintains several **general-purpose queues**, where non-priority tasks are inserted according to the **level of parallelism they are spawned from**, and one **priority queue**. Worker threads extract tasks from these queues, always respecting task priorities. General-purpose tasks at the same level are scheduled in **FIFO** order, whereas tasks from higher levels (*coarse-grained* tasks) are prioritized across levels. All queues are implemented using data structures from the *ConcurrentCollections* module, ensuring **thread safety**.
 
 - To efficiently support *irregular workloads*, torcjulia implements **task stealing**, enabling **adaptive load balancing** based on the computational cost of submitted tasks. This mechanism helps maintain an even workload distribution and **minimizes idle time**, even under highly irregular scenarios, a common scenario in optimization algorithms. The task-stealing policy always favors high-priority tasks when available.
 
-### Task Assignment and Server Thread
+### Task Distribution and Server Thread
 
 - Spawned tasks are distributed to workers following a **round-robin** scheduling policy.
 
@@ -335,12 +332,31 @@ As previously mentioned, the task-based engine of torcjulia is designed to suppo
 
   If the application runs as a pure multithreaded code then all operations are performed exclusively through shared memory and as a result **no sever thread is utilized**.
 
+- The **main thread of each process** (including the master process) also **participates in task execution**. This approach distinguishes torcjulia from Julia’s two primary engines for distributed computing: the built-in *Distributed* module and the *Dagger* package.
+
+- During task submission and assignment, torcjulia uses an **internal mechanism to detect task-level dependencies** and dynamically adapts scheduling to: (a) maximize **worker utilization** and (b) satisfy all **dependencies**.
+
+### Task Assignment
+
 An idle worker always tries first to extract work from the **local priority queue**. If no tasks are available, it proceeds to the **highest-level** non-empty general queue. If no work is found locally, the worker attempts to steal tasks from remote queues. Specifically, it sends a synchronous stealing request to the server thread of the next, according to the rank, MPI process and continues until an available task has been returned or all processes have been accessed. 
 
-The server thread search for work starting from local priority queue. If no work, found, it starts search for work from the **highest-level** local queue, i.e. for tasks at the outermost level of parallelism. The default task spawning policy distributes first-level tasks cyclically among the workers and submits inner-level tasks locally. Combined with task stealing, this policy favors **stealing of coarse-grain** tasks and **local execution of deeper levels of parallelism**.
+The server thread search for work starting from local priority queue. If no work, found, it starts search for work from the **highest-level** local queue, i.e. for tasks at the outermost level of parallelism. As mentioned above, the default task spawning policy distributes first-level tasks cyclically among the workers and submits inner-level tasks locally. Combined with task stealing, this policy favors **stealing of coarse-grain** tasks and **local execution of deeper levels of parallelism**.
 
 ### Distributed Shared Memory (DSM) and On-Demand Arguments Transmission
-Optionally, torcjulia supports **Distributed Shared Memory (DSM)** via *argoDSM* and *MPI Windows*. This allows tasks with large input data or arguments to share them **directly** and significantly **reduces communication overhead** by minimizing **unnecessary data copying**. Furthermore, when task stealing is enabled, task arguments are transmitted **on-the-fly**—that is, only when a worker begins executing the corresponding task. This strategy prevents redundant data transfers, especially when a task is repeatedly moved between nodes due to stealing.
+Optionally, torcjulia supports also one-sided communication via **Distributed Shared Memory (DSM)** using *argoDSM* (page-based) and *MPI Windows*. This allows tasks with large input data or arguments to share them **directly** and significantly **reduces communication overhead** by minimizing **unnecessary data copying**. For both *argoDSM* and *MPI Windows*, torcjulia provides high-level functions that hide all low-level implementation details from the user.
+
+Furthermore, when task stealing is enabled, task arguments are transmitted **on-the-fly**—that is, only when a worker begins executing the corresponding task. This strategy prevents redundant data transfers, especially when a task is repeatedly moved between nodes due to stealing.
+
+</br>
+
+The internal architecture of the *torcjulia* task-based engine is illustrated in the following figure:
+
+<br>
+<p align = "center">
+ <img src = "./doc/figures/architecture_torcjulia.png"  alt = "Architecture of torcjulia" width = 100%>
+    <br>
+    <em><i>Figure 1: Architecture of torcjulia</i></em>
+</p>
 
 
 [concurrent-futures-link]: https://docs.python.org/3/library/concurrent.futures.html#module-concurrent.futures
