@@ -649,8 +649,8 @@ function server_thread()
                 lock(completed_tasks_lock); push!(parent[:completed], native_task); unlock(completed_tasks_lock)
 
                 _capture_time_stats(native_task[:submit_t], native_task[:start_t], native_task[:end_t])
-                
-                !isnothing(native_task[:callback]) ? exec_task_callback(task) : nothing
+
+                !isnothing(native_task[:callback]) ? exec_task_callback(native_task) : nothing
 
                 for task in native_task[:dependent]
                     Threads.atomic_sub!(task[:deps], UInt(1))
@@ -1903,7 +1903,7 @@ end
 
 function gettime()
     # compatibility with torc
-    time()
+    time_ns() * 1e-9
 end
     
 end
