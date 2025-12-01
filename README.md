@@ -16,7 +16,7 @@
 * [Architecture](#architecture)
   * [Task Queues and Task Stealing Mechanism](#task-queues-and-task-stealing-mechanism)
   * [Task Distribution and Server Thread](#task-distribution-and-server-thread)
-  * [Task Assignment](#task-assignment)
+  * [Task Assignment Policy](#task-assignment-policy)
   * [Distributed Shared Memory (DSM) and On-Demand Arguments Transmission](#distributed-shared-memory-dsm-and-on-demand-arguments-transmission)
 * [Application Programming Interface (API)](#application-programming-interface-api)
   * [Runtime Engine Setup](#runtime-engine-setup)
@@ -347,7 +347,7 @@ As previously mentioned, the task-based engine of torcjulia is designed to suppo
 
 - During task submission and assignment, torcjulia uses an **internal mechanism to detect task-level dependencies** and dynamically adapts scheduling to: (a) maximize **worker utilization** and (b) satisfy all **dependencies**.
 
-### Task Assignment
+### Task Assignment Policy
 
 An idle worker always tries first to extract work from the **local priority queue**. If no tasks are available, it proceeds to the **highest-level** non-empty general queue. If no work is found locally, the worker attempts to steal tasks from remote queues. Specifically, it sends a synchronous stealing request to the server thread of the next, according to the rank, MPI process and continues until an available task has been returned or all processes have been accessed. 
 
@@ -487,7 +487,7 @@ Also, the functions `torc_argo_barrier(tag)`, `torc_argo_number_of_nodes()`, and
 
 ## Examples
 
-### Submit and Wait
+### 1. Submit and Wait
 
 The primary task (user-provided `main` function) spawns and distributes cyclically `ntasks` tasks to the available workers, waits for their completion and finally prints the computed results.
 
@@ -514,7 +514,7 @@ end
 torcjulia.start(main)   
 ```
 
-### Parallel Map
+### 2. Parallel Map
 
 Equivalent to the previous example, but this time using the `torc_map` function.
 
@@ -528,7 +528,7 @@ end
 
 function main()
     n_tasks = 10; data = 1:n_tasks
-    results = torcjulia.torc_map(work, data)
+    results = torcjulia.torc_map(work, data) # [1, 4, 9, 16, 25, 36, 49, 64, 81, 100]
 
     for (i, res) in enumerate(results)
         println("$(data[i]) -> $res")
@@ -538,7 +538,7 @@ end
 torcjulia.start(main)  
 ```
 
-### Parallel Asynchronous Map
+### 3. Parallel Asynchronous Map
 Equivalent to the previous example, but this time tasks are executed asynchronously using `torc_map_async`. 
 
 Each task executes the `work` function, which sleeps for `0.3` seconds before returning the square of its input. The sleep call is included to simulate a time-consuming computation and to better illustrate asynchronous behavior: while tasks are being processed in parallel, the main thread of master process continues executing `master_work()` without waiting for all tasks to finish.
@@ -566,7 +566,7 @@ function main()
             "while the worker threads work on completing the submitted tasks.")
     
     master_work(); println("Main thread of master MPI process finished its work and now waits for the completion of spawned tasks.")
-    results = torcjulia.get(results)
+    results = torcjulia.get(results) # [1, 4, 9, 16, 25, 36, 49, 64, 81, 100]
     
     for (i, res) in enumerate(results)
         println("$(data[i]) -> $res")
@@ -575,18 +575,41 @@ end
 
 torcjulia.start(main)   
 ```
+### 4. Starmap 
 
-### Callback
+A simple example of **parallel starmap** functionality in *torcjulia*. The `torc_starmap` function works like `torc_map`, but each element of the input iterable is a tuple whose contents are unpacked and passed as arguments to the target function.
+
+```julia
+include(joinpath(@__DIR__, "src", "torcjulia.jl"))
+import .torcjulia
+
+function work(x, y)
+    x + y
+end
+
+function main()
+    n_tasks = 10; data = [(i, i * 2) for i in 1:n_tasks]  
+    results = torcjulia.torc_starmap(work, data) # [3, 6, 9, 12, 15, 18, 21, 24, 27, 30]
+   
+    for (i, res) in enumerate(results)
+      println("$(data[i]) -> $res")
+    end
+end
+
+torcjulia.start(main)
+```
+
+### 6. Callback
 
 `n_tasks` tasks are spawned and executed by the available worker threads. When a task completes, it is passed as argument to a callback task that is executed by the worker threads of the node (process) where the parent task is active.
 
 ```julia
-include(joinpath(@__DIR__, "..", "..", "src", "torcjulia.jl"))
+include(joinpath(@__DIR__, "src", "torcjulia.jl"))
 import .torcjulia
 
-function cb(task)
-    arg = torcjulia.result(task); local_thread_id = torcjulia.worker_local_id()
-    println("thread $local_thread_id on node $(torcjulia.node_id()): callback called with arg $arg")
+function cb(task_res)
+    local_thread_id = torcjulia.worker_local_id()
+    println("thread $local_thread_id on node $(torcjulia.node_id()): callback called with arg $task_res")
 end
 
 function work(x)
@@ -610,10 +633,9 @@ end
 torcjulia.start(main)  
 ```
 
-### Task Dependencies
+### 7. Task Dependencies
 
 This example demonstrates task dependencies in *torcjulia*. When submitting `futC`, which depends on the results of `futA` and `futB`, the *torcjulia* runtime engine automatically detects this dependency. It suspends the execution of `futC` until both of the other tasks have finished. Only then does it schedule and run the dependent task. This way, all task dependencies are respected automatically without any manual synchronization by the user.
-
 
 ```julia
 include(joinpath(@__DIR__, "src", "torcjulia.jl"))
@@ -628,7 +650,7 @@ function workB(x)
 end
 
 function combine(a, b)
-  torcjulia.result(a) + torcjulia.result(b)
+  a + b
 end
 
 function main()
@@ -641,15 +663,212 @@ function main()
 
     torcjulia.torc_wait([futC])
 
-    println("x^2  = ", torcjulia.result(futA))
-    println("x^3  = ", torcjulia.result(futB))
-    println("sum  = ", torcjulia.result(futC))
+    println("x^2  = ", torcjulia.result(futA)) # 25
+    println("x^3  = ", torcjulia.result(futB)) # 125
+    println("sum  = ", torcjulia.result(futC)) # 150
+end
+
+torcjulia.start(main)
+```
+>[!NOTE]
+> Task objects (*TorcTask*) can also be passed as keyword arguments, or as part of more complex structures like tuples, dictionairies, arrays, or structs. The internal mechanism will automatically detect and handle all such dependencies.
+
+### 8. Τask Priorities
+
+This example shows how *torcjulia* supports task priorities. Tasks are submitted with `low`, `medium`, or `high` priority, and higher-priority tasks are executed first. Output colors highlight the different priority levels. 
+
+```julia
+include(joinpath(@__DIR__, "src", "torcjulia.jl"))
+import .torcjulia
+
+using Crayons
+
+const PRIORITY_COLOR = Dict(
+    :low    => :green,
+    :medium => :yellow,
+    :high   => :red
+)
+
+function work(i, p)
+    cr = Crayon(foreground = PRIORITY_COLOR[p.level])
+    sleep(0.5)
+    println(cr("Task $i finished (priority = $(p.level))"))
+end
+
+function main()
+    priorities = vcat(fill(torcjulia.TaskPriority.low, 8), fill(torcjulia.TaskPriority.medium, 8), fill(torcjulia.TaskPriority.high, 8))
+
+    for (i, p) in enumerate(priorities)
+        torcjulia.submit(work, i, p; priority = p)
+    end
+
+    torcjulia.torc_wait()
+end
+
+torcjulia.start(main)
+```
+>[!NOTE]
+> When running this example, you will notice that the first tasks to complete are **almost always low priority**. This is expected, as workers can pick up and start tasks as soon as they are submitted and in this example, the low-priority tasks are submitted first. As a result, a worker may begin executing a low-priority task before any medium- or high-priority tasks have even been submitted. However, once medium and high-priority tasks are submitted, they will be executed before any remaining low-priority tasks.
+
+### 9. Multi-level (Nested) Parallelism
+
+This typical exanmple illustrates *torcjulia's* support for **nested multi-level (hierarchical) parallelism** by recursively computing the `n`-th Fibonacci number.
+
+```julia
+include(joinpath(@__DIR__, "src", "torcjulia.jl"))
+import .torcjulia
+
+function fib(n)
+    n < 2 ? (return n) : nothing
+    n < 30 ? (return fib(n-1) + fib(n-2)) :
+        begin
+            t1 = torcjulia.submit(fib, n-1)
+            t2 = torcjulia.submit(fib, n-2)
+            torcjulia.torc_wait()
+            return torcjulia.result(t1) + torcjulia.result(t2)
+        end
+end
+
+function main()
+    n = 45
+    println("Result {fib($n)}: $(fib(n))") # 
 end
 
 torcjulia.start(main)
 ```
 
+### 10. Calling MPI SPMD code: MPI_Bcast
 
+The global array `A` of size `n` is initialized by the primary application task (`main`) on MPI process 0. The `spmd` function then triggers the execution of `bcast_task` on all MPI processes, thus switching to the SPMD execution model and enabling direct data broadcast via `Bcast`.
+
+```julia 
+include(joinpath(@__DIR__, "src", "torcjulia.jl"))
+import .torcjulia
+
+using MPI
+
+const N = 10
+const A = zeros(Int, N)
+
+function work()
+    println("node $(torcjulia.node_id()) -> A = $A")
+end
+
+function bcast_task()
+    comm = MPI.COMM_WORLD; MPI.Bcast!(A, comm)
+end
+
+function main()
+    for i in 1:N
+        A[i] = 100 * (i-1)
+    end
+
+    torcjulia.spmd(bcast_task)
+    torcjulia.spmd(work)
+end
+
+torcjulia.start(main)
+```
+### 11. Reduction Operation using Callbacks
+
+In this example, the callback function accumulates each task result into a global variable, performing a reduction operation. After all tasks have completed, the sum of the squares from 1 to `n` is printed.
+
+The code assumes that each MPI process has a single worker thread, and that callbacks are executed as tasks by these worker threads. 
+
+```julia
+include(joinpath(@__DIR__, "src", "torcjulia.jl"))
+import .torcjulia
+
+sum = 0
+
+function work(x)
+    x^2
+end
+
+function cb(task_res)
+    global sum; sum += task_res
+end
+
+function main()
+    n = 10; data = 1:n
+    _ = [torcjulia.submit(work, x; callback = cb) for x in data]
+    torcjulia.torc_wait()
+
+    println("Sum of squares from 1 to $n is $sum")
+end
+
+torcjulia.start(main)
+```
+
+### 12. Work Stealing Mechanism
+
+This example demonstrates how **task stealing** works in *torcjulia*. The primary task (`main`), running on node with MPI rank 0 (master node), submits all `n` tasks to the worker thread on node with MPI rank 1. The idle workers that find the local queue empty, issue steal requests to node 1 and eventually receive tasks to execute. The main task waits until all `n` child tasks are finished and their results are collected.
+
+```julia
+include(joinpath(@__DIR__, "src", "torcjulia.jl"))
+import .torcjulia
+
+function work(x)
+    sleep(1)
+    y = x * x
+    println("taskfun inp = $x, out = $y ...on node $(torcjulia.node_id())")
+    y
+end
+
+function main()
+    n = 20; tasks = []
+    torcjulia.enable_stealing()
+
+    t0 = torcjulia.gettime()
+    for i in 1:n
+        push!(tasks, torcjulia.submit(work, i))
+    end
+
+    torcjulia.torc_wait()
+    t1 = torcjulia.gettime()
+    torcjulia.disable_stealing()
+
+    for task in tasks
+        println("Received: $(torcjulia.input(task))^2=$(torcjulia.result(task))")
+    end
+    
+    println("Elapsed time = $(round(t1 - t0, digits = 5)) seconds")
+end
+
+if torcjulia.num_nodes() < 2
+    println("[Rank: $(torcjulia.node_id())] this example needs at least two MPI processes. exiting...")
+    exit()
+end
+
+if torcjulia.num_local_workers() > 1
+    println("[Rank: $(torcjulia.node_id())] this example should use one worker thread per MPI process. exiting...")
+    exit()
+end
+
+torcjulia.start(main)
+```
+
+### 13. Parallel Filter
+
+This example shows how to to perform **parallel filtering** using *torcjulia*. The `is_even` function checks if a number is even, and `torc_filter` applies this function in parallel to the input data. The result is a list containing all even numbers from 1 to `n`.
+
+```julia
+include(joinpath(@__DIR__, "src", "torcjulia.jl"))
+import .torcjulia
+
+@inline function is_even(x::Int)
+    x % 2 == 0
+end
+
+function main()
+    n = 20; data = 1:n
+    
+    filtered_data = torcjulia.torc_filter(is_even, data) # [2, 4, 6, 8, 10, 12, 14, 16, 18, 20]
+    println("Result (after filtering): $filtered_data")
+end
+
+torcjulia.start(main)
+```
 
 [concurrent-futures-link]: https://docs.python.org/3/library/concurrent.futures.html#module-concurrent.futures
 [Threads-link]: https://docs.julialang.org/en/v1/base/multi-threading/
