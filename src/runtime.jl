@@ -545,6 +545,8 @@ function handle_completed_task(task::Dict{Symbol, Any})
             lock(completed_tasks_lock); push!(parent[:completed], task); unlock(completed_tasks_lock)
 
             _capture_time_stats(task[:submit_t], task[:start_t], task[:end_t])
+
+            println("here")
             
             !isnothing(task[:callback]) ? exec_task_callback(task) : nothing
 
@@ -644,6 +646,7 @@ function server_thread()
                 native_task = unsafe_pointer_to_objref(Ptr{UInt}(task[:mytask]))
                 native_task[:out] = task[:out]; native_task[:state] = completed
                 native_task[:start_t] = task[:start_t]; native_task[:end_t] = task[:end_t]
+                println("edw")
                 parent = unsafe_pointer_to_objref(Ptr{UInt}(native_task[:parent]))
                 Threads.atomic_sub!(parent[:deps], UInt(1))  
                 lock(completed_tasks_lock); push!(parent[:completed], native_task); unlock(completed_tasks_lock)
@@ -1005,6 +1008,8 @@ function exec_task_callback(task::Dict{Symbol, Any})
     # if the callback is async, submit it to the queue for later execution, otherwise execute it immediately
     task[:async_callback] ? enqueue(cb_task[:level], cb_task) : begin
         cb_task[:start_t] = time_ns(); cb_task[:f](cb_task[:args]); cb_task[:end_t] = time_ns()
+        parent = unsafe_pointer_to_objref(Ptr{UInt}(cb_task[:parent]))
+        Threads.atomic_sub!(parent[:deps], UInt(1)) 
         task[:counted] ? Threads.atomic_add!(torc_executed, UInt(1)) : nothing
         _capture_time_stats(cb_task[:submit_t], cb_task[:start_t], cb_task[:end_t])
     end
