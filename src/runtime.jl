@@ -1491,12 +1491,33 @@ function torc_reduce(func, data; chunksize::Union{Int, Nothing} = nothing, direc
     # performs associative reductions. supports 1D/2D (2D: supported only for matrices) reductions on vectors or matrices (row-wise or column-wise)
     # (producing scalars or vectors) (see test7.jl)
 
-    @assert direction in (:column, :row) "direction must be :column or :row"
-    @assert mode in ("1d", "2d") "mode must be \"1d\" or \"2d\""
+    if !(direction in (:column, :row))
+        @error "direction must be :column or :row"
+        MPI_mod.Abort(ctx[].comm, 1)
+    end
 
-    mode == "2d" && isa(data, AbstractVector) && throw(ArgumentError("2D reduction requires a matrix."))
+    if !(mode in ("1d", "2d"))
+        @error "mode must be \"1d\" or \"2d\""
+        MPI_mod.Abort(ctx[].comm, 1)
+    end
+
+    if mode == "2d" && isa(data, AbstractVector) 
+        @error "2D reduction requires a matrix."
+        MPI_mod.Abort(ctx[].comm, 1)
+    end
+
+    isa(chunksize, Int) && chunksize == 1 && (@warn "Reduction chunksize cannot be 1. Setting to 2."; chunksize = 2)
+    
     ndim = isa(data, AbstractVector) ? length(data) : (direction === :column ? size(data, 1) : size(data, 2))
-    chunksize = something(chunksize, max(cld(ndim, ctx[].num_procs * TORC_NUM_WORKERS), 1))
+    if ndim == 1
+        return (data isa AbstractVector ? data[1] : (mode === "1d" ? (direction === :column ? data[1, :] : data[:, 1]) :
+                (direction === :column ? torc_reduce(func, data[1, :]; chunksize = chunksize, qid = qid, 
+                forced_node = forced_node, priority = priority, args = args, kwargs...) 
+                : torc_reduce(func, data[:, 1]; chunksize = chunksize, qid = qid, 
+                forced_node = forced_node, priority = priority, args = args, kwargs...))))
+    end
+    
+    chunksize = something(chunksize, max(cld(ndim, ctx[].num_procs * TORC_NUM_WORKERS), 2))
 
     local_reduce(x) = begin
         if isa(x, AbstractVector)
@@ -1569,7 +1590,7 @@ function torc_reduce(func, data; chunksize::Union{Int, Nothing} = nothing, direc
         res = res isa AbstractVector ? (length(res) == 1 ? res[1] : local_reduce(res)) : res
     end
 
-    return res
+    res
 end
 
 """
