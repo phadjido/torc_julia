@@ -1295,15 +1295,14 @@ function torc_starmap(func, iterable; chunksize::Union{Int, Nothing} = nothing, 
     # whose elements are unpacked as args to the function.
     # data = [(1,2), (3,4)]: starmap(func, data) -> [func(1,2), func(3,4)]
     # + supports extra positional and keyword arguments
-    items = iterable
-    T = Base.promote_typeof(func(items[1]..., args...; kwargs...)) 
+    T = Base.promote_typeof(func(iterable[1]..., args...; kwargs...)) 
 
-   chunksize = something(chunksize, max(cld(length(items), ctx[].num_procs * TORC_NUM_WORKERS), 1))
+   chunksize = something(chunksize, max(cld(length(iterable), ctx[].num_procs * TORC_NUM_WORKERS), 1))
 
     _wrapper = x -> T(func(x..., args...; kwargs...))
     
    futures = if chunksize == 1
-        [submit(_wrapper, x; qid = qid, counted = counted, forced_node = forced_node, priority = priority) for x in items]
+        [submit(_wrapper, x; qid = qid, counted = counted, forced_node = forced_node, priority = priority) for x in iterable]
     else
         _ch_wrapper = ch -> begin 
             out = Vector{T}(undef, length(ch))
@@ -1314,7 +1313,7 @@ function torc_starmap(func, iterable; chunksize::Union{Int, Nothing} = nothing, 
         end
         
         [submit(_ch_wrapper, ch; qid = qid, counted = counted, forced_node = forced_node, priority = priority) 
-        for ch in Iterators.partition(items, chunksize)]
+        for ch in Iterators.partition(iterable, chunksize)]
     end
 
     _waitall(false)
@@ -1713,7 +1712,7 @@ function torc_mapPairs(func::Function, xs::AbstractVector, ys::AbstractVector; c
                        args::Tuple = (), kwargs...)
     nx, ny = length(xs), length(ys)
 
-    chunksize = something(chunksize, max(cld(nx, ctx[].num_procs * TORC_NUM_WORKERS), 1))
+    chunksize = something(chunksize, max(cld(length(xs) * length(ys), ctx[].num_procs * TORC_NUM_WORKERS), 1))
     
     idx_pairs = Iterators.product(1:nx, 1:ny)
     chunks = chunksize == 1 ? [(i,) for i in idx_pairs] : Iterators.partition(idx_pairs, chunksize)
@@ -1765,7 +1764,7 @@ function torc_mapPairsReduce(map_func::Function, reduce_func::Function, xs::Abst
                             direction::Symbol = :column, mode::String = "1d", qid::Int = -1, counted::Bool = true, forced_node::Bool = false, 
                             priority::TaskPriorityLevel = TaskPriority.low, args::Tuple = (), kwargs...)
 
-    chunksize = something(chunksize, max(cld(length(xs), ctx[].num_procs * TORC_NUM_WORKERS), 1))
+    chunksize = something(chunksize, max(cld(length(xs) * length(ys), ctx[].num_procs * TORC_NUM_WORKERS), 1))
     
     # 1 -> pairs from map
     mapPair_mat = torc_mapPairs(map_func, xs, ys; chunksize = chunksize, qid = qid, counted = counted,
@@ -1802,11 +1801,21 @@ torc_scan(+, data)
 torc_scan(+, data, mode = "exclusive")
 # => [0, 1, 3, 6]   # exclusive sum scan, using zero as identity
 """
-function torc_scan(func::Function, data::Vector{T}; chunksize::Union{Int, Nothing} = nothing, mode::String = "inclusive", 
-                   identity::Union{T, Nothing} = nothing, qid::Int = -1, counted::Bool = true, forced_node::Bool = false, 
-                   priority::TaskPriorityLevel = TaskPriority.low, args::Tuple = (), kwargs...) where T
+function torc_scan(func::Function, data::AbstractVector; chunksize::Union{Int, Nothing} = nothing, mode::String = "inclusive", 
+                   identity::Union{Any, Nothing} = nothing, qid::Int = -1, counted::Bool = true, forced_node::Bool = false, 
+                   priority::TaskPriorityLevel = TaskPriority.low, args::Tuple = (), kwargs...)
     
-    @assert mode in ("inclusive", "exclusive") "mode must be \"inclusive\" or \"exclusive\""
+     if !(mode in ("inclusive", "exclusive"))
+        @error "mode must be \"inclusive\" or \"exclusive\""
+        MPI_mod.Abort(ctx[].comm, 1)
+    end
+    
+    T = eltype(data)
+
+    if identity !== nothing && !(identity isa T)
+        @error "identity type must match data element type"
+        MPI_mod.Abort(ctx[].comm, 1)
+    end
 
     ndim = length(data)
     chunksize = something(chunksize, max(cld(ndim, ctx[].num_procs * TORC_NUM_WORKERS), 1))
