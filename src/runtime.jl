@@ -1712,7 +1712,6 @@ function torc_mapPairs(func::Function, xs::AbstractVector, ys::AbstractVector; c
                        counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                        args::Tuple = (), kwargs...)
     nx, ny = length(xs), length(ys)
-    results = Array{Any}(undef, nx, ny)
 
     chunksize = something(chunksize, max(cld(nx, ctx[].num_procs * TORC_NUM_WORKERS), 1))
     
@@ -1722,6 +1721,9 @@ function torc_mapPairs(func::Function, xs::AbstractVector, ys::AbstractVector; c
     futures = [submit(ch -> [func(xs[i], ys[j], args...; kwargs...) for (i,j) in ch], ch; qid = qid, 
                       counted = counted, forced_node = forced_node, priority = priority) for ch in chunks]
     _waitall(false)
+
+    partials = Iterators.flatten(result.(futures))
+    T = typeof(first(partials)); results = Array{T}(undef, nx, ny)
 
     for (val, (i,j)) in zip(Iterators.flatten(result.(futures)), idx_pairs)
         results[i,j] = val
