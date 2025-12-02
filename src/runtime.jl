@@ -426,13 +426,16 @@ function create_cb_task(f::Function, counted::Bool, priority::TaskPriorityLevel,
 
     Dict(
         :f => f,
+        :callback => nothing,
         :counted => counted,
         :deps => Threads.Atomic{UInt}(0),
-        :homenode => ctx[].rank,
         :parent => UInt(pointer_from_objref(parent)),
+        :completed => Vector{Dict{Symbol, Any}}(),
+        :dependent => Vector{Dict{Symbol, Any}}(),
+        :homenode => ctx[].rank,
         :level => level,
         :state => pending,
-        :forced_node => false,
+        :forced_node => true,
         :priority => priority,
         :out => nothing,
         :args => (),
@@ -545,8 +548,6 @@ function handle_completed_task(task::Dict{Symbol, Any})
             lock(completed_tasks_lock); push!(parent[:completed], task); unlock(completed_tasks_lock)
 
             _capture_time_stats(task[:submit_t], task[:start_t], task[:end_t])
-
-            println("here")
             
             !isnothing(task[:callback]) ? exec_task_callback(task) : nothing
 
@@ -646,7 +647,6 @@ function server_thread()
                 native_task = unsafe_pointer_to_objref(Ptr{UInt}(task[:mytask]))
                 native_task[:out] = task[:out]; native_task[:state] = completed
                 native_task[:start_t] = task[:start_t]; native_task[:end_t] = task[:end_t]
-                println("edw")
                 parent = unsafe_pointer_to_objref(Ptr{UInt}(native_task[:parent]))
                 Threads.atomic_sub!(parent[:deps], UInt(1))  
                 lock(completed_tasks_lock); push!(parent[:completed], native_task); unlock(completed_tasks_lock)
@@ -714,7 +714,6 @@ end
 Add a task to the appropriate queue based on its priority and level
 """
 @inline function enqueue(level::UInt, task::Union{Dict{Symbol, Any}, Nothing})
-   
     if isnothing(task) || (haskey(task, :priority) && task[:priority] == TaskPriority.low)
         push!(torc_queue[level], task)
     else
@@ -1002,7 +1001,8 @@ Execute the callback associated with a completed task if synchronous, or enqueue
 """
 function exec_task_callback(task::Dict{Symbol, Any})
     cb_task = task[:cbtask]
-    cb_task[:args] = unsafe_pointer_to_objref(Ptr{UInt}(task[:myfuture]))
+    # cb_task[:args] = unsafe_pointer_to_objref(Ptr{UInt}(task[:myfuture]))
+    cb_task[:args] = task[:out]
     cb_task[:submit_t] = time_ns()
 
     # if the callback is async, submit it to the queue for later execution, otherwise execute it immediately
@@ -1295,24 +1295,32 @@ function torc_starmap(func, iterable; chunksize::Union{Int, Nothing} = nothing, 
     # whose elements are unpacked as args to the function.
     # data = [(1,2), (3,4)]: starmap(func, data) -> [func(1,2), func(3,4)]
     # + supports extra positional and keyword arguments
-   items = iterable 
+    items = iterable
+    T = Base.promote_typeof(func(items[1]..., args...; kwargs...)) 
 
    chunksize = something(chunksize, max(cld(length(items), ctx[].num_procs * TORC_NUM_WORKERS), 1))
 
-    _wrapper = x -> func(x..., args...; kwargs...)
+    _wrapper = x -> T(func(x..., args...; kwargs...))
     
    futures = if chunksize == 1
         [submit(_wrapper, x; qid = qid, counted = counted, forced_node = forced_node, priority = priority) for x in items]
     else
-        _ch_wrapper = ch -> [_wrapper(x) for x in ch]
+        _ch_wrapper = ch -> begin 
+            out = Vector{T}(undef, length(ch))
+            @inbounds for (i,x) in enumerate(ch)
+                out[i] = func(x..., args...; kwargs...)
+            end
+            out
+        end
+        
         [submit(_ch_wrapper, ch; qid = qid, counted = counted, forced_node = forced_node, priority = priority) 
-                for ch in Iterators.partition(items, chunksize)]
+        for ch in Iterators.partition(items, chunksize)]
     end
 
     _waitall(false)
     
     results = [result(t) for t in futures]
-    chunksize == 1 ? results : vcat(results...)
+    chunksize == 1 ? results : reduce(vcat, results; init = T[])
 end
 
 mutable struct AsyncResult
@@ -1418,18 +1426,16 @@ get(res)  # waits for completion and returns [3,7,11]
 function torc_starmap_async(func, iterable; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
                             counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                             callback = nothing, args::Tuple = (), kwargs...)
-    items = iterable 
-
-    chunksize = something(chunksize, max(cld(length(items), ctx[].num_procs * TORC_NUM_WORKERS), 1))
+    chunksize = something(chunksize, max(cld(length(iterable), ctx[].num_procs * TORC_NUM_WORKERS), 1))
 
     _wrapper = x -> func(x..., args...; kwargs...)
 
     futures = if chunksize == 1
-        [submit(_wrapper, x; qid = qid, counted = counted, forced_node = forced_node, priority = priority) for x in items]
+        [submit(_wrapper, x; qid = qid, counted = counted, forced_node = forced_node, priority = priority) for x in iterable]
     else
         _ch_wrapper = ch -> [_wrapper(x) for x in ch]
        [submit(_ch_wrapper, ch; qid = qid, counted = counted, forced_node = forced_node, priority = priority) 
-                for ch in Iterators.partition(items, chunksize)]
+                for ch in Iterators.partition(iterable, chunksize)]
     end
 
     if !isnothing(callback)
@@ -1440,7 +1446,7 @@ function torc_starmap_async(func, iterable; chunksize::Union{Int, Nothing} = not
             cb(res)
         end
         ref_task = _torc_tls_get_curr_task()[:mytask]; _node = ctx[].rank
-        submit(_exec_cb, ref_task, futures, callback, qid =_node, forced_node = true)
+        submit(_exec_cb, ref_task, futures, callback; qid = Int(_node), forced_node = true)
     end
 
     AsyncResult(futures)
@@ -1636,19 +1642,19 @@ A collection of the same type as the input, containing only the elements that sa
 a = [1, 2, 3, 4]
 torc_filter(x -> x % 2 == 0, a)  # returns [2, 4]
 """
-
 function torc_filter(func, iterables...; chunksize::Union{Int, Nothing} = nothing,  qid::Int = -1, 
                             counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                             args::Tuple = (), kwargs...)
 
     items = zip(iterables...)
-    _type = typeof(iterables[1])
-    _constr = _type <: AbstractArray ? collect : _type
+    T = eltype(iterables[1])
+   
+    _constr = typeof(iterables[1]) <: AbstractArray ? collect : typeof(iterables[1])
 
     chunksize = something(chunksize, max(cld(length(iterables[1]), ctx[].num_procs * TORC_NUM_WORKERS), 1))
 
-    _wrapper = chunksize == 1 ? (x -> func(x..., args...; kwargs...) ? x : nothing) :
-        (ch -> begin out = Any[]; for x in ch func(x..., args...; kwargs...) && push!(out, x); end; out end)
+    _wrapper = chunksize == 1 ? (x -> func(x..., args...; kwargs...) ? Some(T(x[1])) : nothing) :
+        (ch -> begin out = Vector{T}(); for x in ch func(x..., args...; kwargs...) && push!(out, T(x[1])); end; out end)
 
     futures = chunksize == 1 ? [submit(_wrapper, x; qid = qid, counted = counted, forced_node = forced_node, priority = priority) for x in items] :
                                [submit(_wrapper, ch; qid = qid, counted = counted, forced_node = forced_node, priority = priority) 
@@ -1657,7 +1663,7 @@ function torc_filter(func, iterables...; chunksize::Union{Int, Nothing} = nothin
     _waitall(false)
 
     results = [result(t) for t in futures]
-    _constr(chunksize == 1 ? filter(!isnothing, results) : vcat(results...))
+    _constr(chunksize == 1 ? T[something(x) for x in raw_results if x !== nothing] : reduce(vcat, results; init = T[]))
 end
 
 """
