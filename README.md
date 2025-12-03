@@ -48,6 +48,7 @@
   * [Parallel Scan](#parallel-scan)
   * [Shared MPI Windows](#shared-mpi-windows)
   * [Distributed Shared Memory via ArgoDSM](#distributed-shared-memory-via-argodsm)
+* [Perfomance Evaluation](#performance-evaluation)
 
 
 ## About
@@ -361,7 +362,7 @@ As previously mentioned, the task-based engine of *torcjulia* is designed to sup
 
   If the application runs as a pure multithreaded code then all operations are performed exclusively through shared memory and as a result **no sever thread is utilized**.
 
-- The **main thread of each process** (including the master process) also **participates in task execution**. This approach distinguishes *torcjulia* from Julia’s two primary engines for distributed computing: the built-in *Distributed* module and the *Dagger* package.
+- The **main thread of each process** (including the master process) also **participates in task execution** (**P2P model**). This approach distinguishes *torcjulia* from Julia’s two primary engines for distributed computing: the built-in *Distributed* module and the *Dagger* package, both of which employ a **manager–worker** paradigm.
 
 - During task submission and assignment, *torcjulia* uses an **internal mechanism to detect task-level dependencies** and dynamically adapts scheduling to: (a) maximize **worker utilization** and (b) satisfy all **dependencies**.
 
@@ -373,24 +374,41 @@ An idle worker always tries first to extract work from the **local priority queu
 
 The server thread search for work starting from local priority queue. If no work, found, it starts search for work from the **highest-level** local queue, i.e. for tasks at the outermost level of parallelism. As mentioned above, the default task spawning policy distributes first-level tasks cyclically among the workers and submits inner-level tasks locally. Combined with task stealing, this policy favors **stealing of coarse-grain** tasks and **local execution of deeper levels of parallelism**.
 
+</br>
+
+*Figure 1* illustrates the **task-stealing mechanism** in *torcjulia* using a simple example with **two** MPI processes, each with a single worker thread.
+
+</br>
+<p align = "center">
+ <img src = "./doc/figures/task_stealing.png"  alt = "Task-stealing mechanism in torcjulia" width = 100%>
+    <br>
+    <em><i>Figure 1: Task-stealing mechanism in torcjulia</i></em>
+</p>
+
+</br>
+
+The worker thread of the process with **MPI rank 1** becomes idle and starts looking for work. It first inspects its local priority queue, which is empty. It then scans its general-purpose task queues, from the highest (A) to the lowest level (N), but finds them all empty.
+
+Since no local tasks are pending,, the worker thread sends a task-stealing request via MPI to the **server thread** of the **process with MPI rank 0**. The server thread checks its node priority queue, which is also empty, then scans the its general-purpose task queues, beginning from the highest level. The first queue is empty, but the second-level queue contains a **pending task**. The server thread removes this task and sends it via MPI to the worker thread in the rank 1 process, which then executes it. 
+
 ### Distributed Shared Memory (DSM) and On-Demand Arguments Transmission
 Optionally, *torcjulia* supports also one-sided communication via **Distributed Shared Memory (DSM)** using *ArgoDSM* and *MPI Shared Windows*. This allows tasks with large input data or arguments to share them **directly** and significantly **reduces communication overhead** by minimizing **unnecessary data copying**. For both *ArgoDSM* and *MPI Shared Windows*, *torcjulia* provides high-level functions that hide all low-level implementation details from the user.
 
 >[!NOTE]
-> **Page-based Distributed Shared Memory (PDSM)** is a programming environment on distributed-memory nodes in which applications can freely allocate shared regions in a global virtual address space accessible from any node. It hides the underlying distributed physical memory layout and enables shared-memory programming over a uniform virtual address abstraction. </br> In contrast to the **Partitioned Global Address Space (PGAS)** model, which requires explicit operations on shared data, PDSM implicitly manages communication through **per-page coherence** mechanisms. This improves performance and hides communication overhead from the user.
+> **Page-based Distributed Shared Memory (PDSM)** is a programming environment on distributed-memory nodes in which applications can freely allocate shared regions in a global virtual address space accessible from any node. It hides the underlying distributed physical memory layout and enables shared-memory programming over a uniform virtual address abstraction.</br> </br>In contrast to the **Partitioned Global Address Space (PGAS)** model, which requires explicit operations on shared data, PDSM implicitly manages communication through **per-page coherence** mechanisms. This improves performance and hides communication overhead from the user.
 
 >[!IMPORTANT]
 > *ArgoDSM* is a state-of-the-art, PDSM system. Built on top of **MPI-3** RMA as its communication backend, it manages access to globally shared memory regions through a **segfault-triggered access handler** and ensures consistency through **per-page coherent caching mechanisms** across nodes.
 
 </br>
 
-*Figure 1* shows an overview of a parallel program using the PDSM system *ArgoDSM*:
+*Figure 2* shows an overview of a parallel program using the PDSM system *ArgoDSM*:
 
 </br>
 <p align = "center">
  <img src = "./doc/figures/argoDSM.png"  alt = "Overview of ArgoDSM" width = 100%>
     <br>
-    <em><i>Figure 1: Overview of ArgoDSM</i></em>
+    <em><i>Figure 2: Overview of ArgoDSM</i></em>
 </p>
 
 </br>
@@ -405,7 +423,7 @@ The internal architecture of the *torcjulia* task-based engine is illustrated in
 <p align = "center">
  <img src = "./doc/figures/architecture_torcjulia.png"  alt = "Architecture of torcjulia" width = 100%>
     <br>
-    <em><i>Figure 2: Architecture of torcjulia</i></em>
+    <em><i>Figure 3: Architecture of torcjulia</i></em>
 </p>
 
 ## Application Programming Interface (API)
@@ -433,10 +451,10 @@ The internal architecture of the *torcjulia* task-based engine is illustrated in
 ### Task Management Routines
 
 - `submit(func, args...; qid = -1, callback = nothing, async_callback = true, counted = true, forced_node = false, priority = TaskPriority.low, kwargs...)`: Submits a new task for asynchronous execution of the function `func` with the given positional (`args`) and keyword (`kwargs`) arguments. The task is assigned to the node with MPI rank `qid`. If qid is set to -1, tasks are distributed **cyclically** across all processes.
-  - The optional `callback` function is invoked on the rank that submitted the task when the task completes and its results are available. Depending on the value of `async_callback`, the callback is either executed **immediately** (`true`) or scheduled for** asynchronous execution** (`false`).
+  - The optional `callback` function is invoked on the rank that submitted the task when the task completes and its results are available. Depending on the value of `async_callback`, the callback is either executed **immediately** (`true`) or scheduled for **asynchronous execution** (`false`).
   - The boolean parameter `counted` determines whether the submitted task is included in the runtime statistics maintained by *torcjulia*.
   - The `forced_node` parameter controls whether a task, once assigned to a node, can be stolen by a worker from another node. By default, this is set to `false`, allowing task stealing across nodes.
-  - The `priority` parameter sets the priority of the submitted task (**low**, **medium**, or **high**) as in [Kokkos][Kokkos-link]. The default is low, meaning the task has no special priority
+  - The `priority` parameter sets the priority of the submitted task (**low**, **medium**, or **high**) as in [Kokkos][Kokkos-link]. The default is low, meaning the task has no special priority.
 
 - `torc_wait(tasks = nothing; return_completed = false)`: The current task waits for the completion of the specified (child) tasks (a vector of `TorcTask` objects). If `tasks` is not provided, waits for all its child tasks to finish. While waiting, the underlying worker thread is released and may execute other tasks (see [Architecture](#architecture)). If `return_completed` is `true`, returns a vector with the completed tasks.
 
@@ -1123,7 +1141,7 @@ torcjulia.start(main)
 ```
 
 >[!NOTE]
-> The comments in the code above assume that *torcjulia* was launched with **4** MPI processes.
+> The comments in the code above assume that *torcjulia* was launched with **four** MPI processes.
 
 >[!WARNING]
 > The `shm_alloc` function can be used to allocate shared memory only when *torcjulia* is running on a single compute node (machine). In all other cases, you should use `argo_dsm_alloc()` instead.
@@ -1170,9 +1188,14 @@ heap = 1024*1024; cache = 1024*4
 torcjulia.argo_init(heap, cache)
 torcjulia.start(main)
 ```
+
+>[!NOTE]
+> As in the previous example, the comments in the code above assume that *torcjulia* was launched with **four** MPI processes.
+
 >[!IMPORTANT]
 > When the *torcjulia* runtime engine is finalized, it also finalizes the *ArgoDSM* system, ensuring all distributed memory resources are released.
 
+## Performance Evaluation
 
 [concurrent-futures-link]: https://docs.python.org/3/library/concurrent.futures.html#module-concurrent.futures
 [Threads-link]: https://docs.julialang.org/en/v1/base/multi-threading/
