@@ -49,6 +49,7 @@
   * [Shared MPI Windows](#shared-mpi-windows)
   * [Distributed Shared Memory via ArgoDSM](#distributed-shared-memory-via-argodsm)
 * [Perfomance Evaluation](#performance-evaluation)
+  * [Parallel Hooke-Jeeves Optimization](#parallel-hooke-jeeves-optimization)
 
 
 ## About
@@ -1196,6 +1197,44 @@ torcjulia.start(main)
 > When the *torcjulia* runtime engine is finalized, it also finalizes the *ArgoDSM* system, ensuring all distributed memory resources are released.
 
 ## Performance Evaluation
+To evaluate the performance of *torcjulia*, we conducted experiments using **four** different test cases. In each scenario, we compared *torcjulia* with *Distributed* module and *Dagger.jl* package. 
+
+All experiments were conducted on the same computing system with the following specifications:
+
+| Component         | Details                               |
+|:-----------------:|:-----------------------------------:|
+| **CPU Model**      | Intel Xeon Gold 6530                 |
+| **Sockets**        | 2                                    |
+| **Cores per Socket** | 32                                 |
+| **Threads per Core** | 2                                  |
+| **RAM**            | 251 GiB DDR4                         |
+| **Storage**        | 3.4 TiB                              |
+| **OS**             | Ubuntu 22.04 LTS                     |
+| **Julia**          | 1.12.1                               |
+| **Dagger.jl**      | 0.19.2                               |
+
+
+### Parallel Hooke-Jeeves Optimization 
+The [Hooke-Jeeves][Hooke-Jeeves-link] direct search method is a derivative-free optimization algorithm that uses a pattern search strategy to explore the search space along predefined directions. Its independence from gradient information makes it suitable for non-differentiable, discontinuous, or computationally expensive objective functions.
+
+Parallelization is applied at the trial level. Each experiment optimizes the **Rosenbrock** function with **32** variables, performing **65.536** trials with up to **5000** iterations per trial. Trials are distributed evenly across **500** tasks.
+
+</br>
+<p align = "center">
+ <img src = "./doc/figures/hooke_jeeves_comparison.png"  alt = "Runtime performance and speedup (Hooke-Jeeves optimization)" width = 100%>
+    <br>
+    <em><i>Figure 4: Runtime performance and speedup (Hooke-Jeeves optimization)</i></em>
+</p>
+
+</br>
+
+### Mandelbrot Set 
+The [Mandelbrot set][Mandelbrot-link] is a fractal defined in the complex plane, widely used as a benchmark for parallel computing.
+
+Parallelization is applied at the **row-block** level. Each experiment computes the Mandelbrot set on a **8000 × 5000** pixel grid with up to **10.000** iterations per point. Computation is divided evenly across **300 tasks**, each responsible for a contiguous block of image rows.
+
+
+
 
 [concurrent-futures-link]: https://docs.python.org/3/library/concurrent.futures.html#module-concurrent.futures
 [Threads-link]: https://docs.julialang.org/en/v1/base/multi-threading/
@@ -1222,3 +1261,6 @@ torcjulia.start(main)
 [julia-filter-link]: https://docs.julialang.org/en/v1/base/collections/#Base.filter
 [julia-reduce-link]: https://docs.julialang.org/en/v1/base/collections/#Base.reduce-Tuple{Any,%20AbstractArray}
 [julia-mapReduce-link]: https://docs.julialang.org/en/v1/base/collections/#Base.mapreduce-Tuple{Any,%20Any,%20Any}
+[torcpy-link]: https://github.com/IBM/torc_py
+[Hooke-Jeeves-link]: https://media.neliti.com/media/publications/411591-review-of-hooke-and-jeeves-direct-search-b7dfccd7.pdf
+[Mandelbrot-link]: https://complex-analysis.com/content/mandelbrot_set.html
