@@ -1202,18 +1202,9 @@ To evaluate the performance of *torcjulia*, we conducted experiments using **fou
 
 All experiments were conducted on the same computing system with the following specifications:
 
-| Component         | Details                               |
-|:-----------------:|:-----------------------------------:|
-| *CPU Model*      | Intel Xeon Gold 6530                 |
-| *Sockets*        | 2                                    |
-| *Cores per Socket* | 32                                 |
-| *Threads per Core* | 2                                  |
-| *RAM*            | 251 GiB DDR4                         |
-| *Storage*        | 3.4 TiB                              |
-| *OS*             | Ubuntu 22.04 LTS                     |
-| *Julia*          | 1.12.1                               |
-| *Dagger.jl*      | 0.19.2                               |
-
+| *CPU Model*           | *Sockets* | *Cores per Socket* | *Threads per Core* | *RAM*          | *Storage* | *OS*               | *Julia*  | *Dagger.jl* |
+|:-------------------:|:---------:|:-----------------:|:-----------------:|:--------------:|:---------:|:-----------------:|:--------:|:-----------:|
+| Intel Xeon Gold 6530 | 2         | 32                | 2                 | 251 GiB DDR4   | 3.4 TiB   | Ubuntu 22.04 LTS  | 1.12.1   | 0.19.2      |
 
 ### Parallel Hooke-Jeeves Optimization 
 The first case concerns the parallelization of the [Hooke-Jeeves][Hooke-Jeeves-link] optimization algorithm. This direct search method is a derivative-free optimization algorithm that uses a pattern search strategy to explore the search space along predefined directions. Its independence from gradient information makes it suitable for non-differentiable, discontinuous, or computationally expensive objective functions.
