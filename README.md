@@ -49,7 +49,8 @@
   * [Shared MPI Windows](#shared-mpi-windows)
   * [Distributed Shared Memory via ArgoDSM](#distributed-shared-memory-via-argodsm)
 * [Perfomance Evaluation](#performance-evaluation)
-  * [Parallel Hooke-Jeeves Optimization](#parallel-hooke-jeeves-optimization)
+  * [Hooke-Jeeves Optimization](#hooke-jeeves-optimization)
+  * [Mandelbrot Set](#mandelbrot-set)
 
 
 ## About
@@ -1219,21 +1220,40 @@ The first case concerns the parallelization of the [Hooke-Jeeves][Hooke-Jeeves-l
 
 Parallelization is applied at the trial level. Each experiment optimizes the **Rosenbrock** function with **32** variables, performing **65.536** trials with up to **5000** iterations per trial. Trials are distributed evenly across **500** tasks.
 
+>[!NOTE]
+> All experiments used the same random seed to generate the initial starting points. As a result, each run performed the same number of function evaluations.
+
 <p align="center">
   <picture>
-    <source srcset="./doc/figures/hooke_jeeves_comparison.png" media="(prefers-color-scheme: dark)">
-    <source srcset="./doc/figures/hooke_jeeves_comparison_light.png" media="(prefers-color-scheme: light)">
+    <source srcset="./doc/figures/evaluation/hooke_jeeves_comparison.png" media="(prefers-color-scheme: dark)">
+    <source srcset="./doc/figures/evaluation/hooke_jeeves_comparison_light.png" media="(prefers-color-scheme: light)">
     <img src="./doc/figures/hooke_jeeves_comparison.png" width="100%" alt="Runtime performance and speedup (Hooke-Jeeves optimization)">
   </picture>
   <br>
   <em>Figure 4: Runtime performance and speedup (Hooke-Jeeves optimization)</em>
 </p>
 
->[!NOTE]
-> All experiments used the same random seed to generate the initial starting points. As a result, each run performed the same number of function evaluations.
+</br>
+
+*Figure 4* presents the runtime performance of *torcjulia*, *Distributed* and *Dagger* across different worker configurations. The right subfigure shows the speedup achieved by *torcjulia*. Thanks to its **MPI backend** and **work-stealing** mechanism, *torcjulia* scales better than *Distributed* and *Dagger*, especially as the number of workers increases, keeping efficiency **above 82%** with 32 processes.
+
+*Figure 5* demonstrates the speedup achieved by *torcjulia* with hybrid parallelization. The results show good scaling. The observed saturation is attributed both to Amdahl’s law and the total number of threads approaching or exceeding the number of available physical cores (64). For example, when running with 16 MPI processes and 4 worker threads per process, since each process maintains also a server thread, the total number of threads becomes 80 (64 worker threads plus 16 server threads).
+
+<br>
+<p align="center">
+  <picture>
+    <source srcset="./doc/figures/evaluation/hooke_jeeves_hybrid.png" media="(prefers-color-scheme: dark)">
+    <source srcset="./doc/figures/evaluation/hooke_jeeves_hybrid_light.png" media="(prefers-color-scheme: light)">
+    <img src="./doc/figures/evaluation/hooke_jeeves_hybrid.png" width="70%" alt="Hybrid parallelism (Hooke-Jeeves optimization)">
+  </picture>
+  <br>
+  <em>Figure 5: Hybrid parallelism (Hooke-Jeeves optimization)</em>
+</p>
+
+
 
 ### Mandelbrot Set 
-The [Mandelbrot set][Mandelbrot-link] is a fractal defined in the complex plane, widely used as a benchmark for parallel computing.
+The second case concerns the parallel computation of points in the [Mandelbrot set][Mandelbrot-link] and the generation of the corresponding fractal image. The Mandelbrot set is a fractal defined in the complex plane and is widely used as a benchmark for parallel computing.
 
 Parallelization is applied at the **row-block** level. Each experiment computes the Mandelbrot set on a **8000 × 5000** pixel grid with up to **10.000** iterations per point. Computation is divided evenly across **300 tasks**, each responsible for a contiguous block of image rows.
 
