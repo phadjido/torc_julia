@@ -80,12 +80,14 @@ Regarding **distributed-memory computing**, Julia provides the [Distributed][Dis
 
 However, the aforementioned paradigms follow **different parallelism approaches** and employ **different APIs**, which can pose challenges when used in **heterogeneous computing environments**. As a result, combining multithreading and multiprocessing efficiently within the context of task-based parallelism becomes quite difficult, making it **inaccessible for users without HPC expertise**. 
 
-To address this, in 2024, ***Rabab Alomairy et al.*** released [Dagger][Dagger-link], an open-source unified framework for task scheduling and execution across heterogeneous environments. Implemented on top of Distributed module, Dagger **simplifies the development of computational workflows in Julia**, particularly for distributed systems with diverse accelerators. Heavily inspired by [Dask][Dask-link], its core functionality relies on a **directed acyclic graph (DAG)** task scheduler that allocates tasks **dynamically**.  
+To address this, in 2024, ***Rabab Alomairy et al.*** released [Dagger.jl][Dagger-link], an open-source unified framework for task scheduling and execution across heterogeneous environments. Implemented on top of *Distributed* module, *Dagger.jl* **simplifies the development of computational workflows in Julia**, particularly for distributed systems with diverse accelerators. Heavily inspired by [Dask][Dask-link], its core functionality relies on a **directed acyclic graph (DAG)** task scheduler that allocates tasks **dynamically**.  
 
-Nevertheless, Dagger exhibits several shortcomings, particularly with respect to performance. First, our experiments revealed that its automatically generated DAG is **not always computationally optimal**. Furthermore, it does not efficiently support **hybrid task-based parallelism**. Moreover, although Dagger provides mechanisms for pinning tasks to available workers, it lacks support for **task prioritization**. In addition, Dagger lacks native support for the **traditional MPI-based Single Program Multiple Data (SPMD) model** and, apart from the Map operation, does not provide other well-established **parallel algorithmic skeletons** (e.g., MapReduce, MapPairs, Scan).
+Nevertheless, *Dagger.jl* exhibits several shortcomings, particularly with respect to performance. First, our experiments revealed that its automatically generated DAG is **not always computationally optimal**. Furthermore, it does not efficiently support **hybrid task-based parallelism**. Moreover, although *Dagger.jl* provides mechanisms for pinning tasks to available workers, it lacks support for **task prioritization**. In addition, *Dagger.jl* lacks native support for the **traditional MPI-based Single Program Multiple Data (SPMD) model** and, apart from the Map operation, does not provide other well-established **parallel algorithmic skeletons** (e.g., MapReduce, MapPairs, Scan).
 
 ### torcjulia
-The proposed framework, **torcjulia**, constitutes a **platform-agnostic**, **adaptive load balancing** library that orchestrates the scheduling of tasks on both **shared and distributed memory platforms**, adopting a **hybrid multi-level nested paralllelism scheme**. Unlike Dagger, which is built on the Distributed module, *torcjulia* is implemented on top of the [MPI.jl][MPI.jl-link] package, the standard Julia wrapper for the portable MPI message passing system. For multithreading, it leverages the capabilities provided by Julia’s [Threads][Threads-link] submodule. To our knowledge, *torcjulia* is the first task-based engine written entirely in Julia, built on top of MPI, that supports **hybrid parallelism** and offers a **Pythonic API** inspired by established frameworks.
+The proposed framework, **torcjulia**, constitutes a **platform-agnostic**, **adaptive load balancing** library that orchestrates the scheduling of tasks on both **shared and distributed memory platforms**, adopting a **hybrid multi-level nested paralllelism scheme**. Unlike *Dagger.jl*, which is built on the Distributed module, *torcjulia* is implemented on top of the [MPI.jl][MPI.jl-link] package, the standard Julia wrapper for the portable MPI message passing system. For multithreading, it leverages the capabilities provided by Julia’s [Threads][Threads-link] submodule. To our knowledge, *torcjulia* is the first task-based engine written entirely in Julia, built on top of MPI, that supports **hybrid parallelism** and offers a **Pythonic API** inspired by established frameworks.
+
+In contrast to *Dagger.jl*, which is primarily intended for general-purpose, task-based parallelism, *torcjulia* targets **HPC workloads** and **tightly coupled applications** running on clusters and supercomputers. Rather than replacing *Dagger.jl*, our aim is to **broaden Julia’s HPC ecosystem** by offering a runtime that is both **platform- and language-agnostic**. Julia serves as a high-level, expressive frontend to this HPC substrate, while the underlying MPI-based engine can, in principle, be reused by other languages or environments.
 
 The key features of the proposed task-based runtime system are as follows:
 
@@ -95,9 +97,11 @@ The key features of the proposed task-based runtime system are as follows:
 
 - Employs a sequential programming model, allowing developers to write straightforward Julia code annotated for asynchronous parallel tasks
 
+- Implements a fully symmetric, P2P task execution model in which all ranks can both produce and consume tasks, with no need for a dedicated master process
+
 - Supports both task pinning and task prioritization, enabling tasks to be executed according to user-defined requirements
 
-- Supports adaptive load balancing via a task stealing mechanism at all levels of parallelism
+- Supports adaptive load balancing via inter-node work stealing at all levels of parallelism, inspired by state-of-the-art distributed task runtimes
 
 - Supports a wide range of parallel algorithmic skeletons, including Map (also AsyncMap), Filter, Reduce, MapReduce, and MapPairs
 
@@ -107,9 +111,11 @@ The key features of the proposed task-based runtime system are as follows:
 
 - Supports inter-process communication via explicit MPI calls or Distributed Shared Memory: *MPI Shared Windows* are used for intra-node (single-node) cases, while [ArgoDSM][ArgoDSM-link] integration allows inter-node (multi-node) shared memory. All associated complexity is fully abstracted from the user
 
+- Supports seamless integration with other parallel programming models, such as SDSM, MPI-RMA and PGAS
+
 - Allows direct switching to the typical SPMD execution mode that is natively supported by MPI
 
-- Adopts an API similar to that of [Python Enhancement Proposal (PEP) 3148][PEP3148-link], allowing tasks to be spawned and joined with the submit and wait calls 
+- Adopts a Python-like API similar to that of [Python Enhancement Proposal (PEP) 3148][PEP3148-link], allowing tasks to be spawned and joined with the submit and wait calls 
 
 ## Installation and Usage
 
@@ -316,7 +322,7 @@ TORCJULIA: node[1]: created=0, executed=4, stole=0, stolen=0, steal_attempts=0, 
 TORCJULIA [tasks]: average pending time=1.650 s, average execution time=1.008 s
 ```
 >[!NOTE]
-> In contrast to Dagger and the Distributed module, note that the main process is switched to a worker and actively participates in task processing.
+> In contrast to *Dagger.jl* and the *Distributed* module, note that the main process is switched to a worker and actively participates in task processing.
 
 #### ➛ 2 MPI Processes with 2 Worker Threads each (hybrid parallelism)
 There are two MPI processes, each with two worker threads. Thus, workers 1 and 2 belong to the process with rank 0, and workers 3 and 4 to rank 1. Since task distribution is performed on a per-worker basis, the first four tasks are assigned locally to node 0, while the next four are sent to node 1. As a result, each worker executes two tasks instead of eight (sequential approach), achieving approximately 4× speedup with uniform task granularity.
@@ -364,7 +370,7 @@ As previously mentioned, the task-based engine of *torcjulia* is designed to sup
 
   If the application runs as a pure multithreaded code then all operations are performed exclusively through shared memory and as a result **no sever thread is utilized**.
 
-- The **main thread of each process** (including the master process) also **participates in task execution** (**P2P model**). This approach distinguishes *torcjulia* from Julia’s two primary engines for distributed computing: the built-in *Distributed* module and the *Dagger* package, both of which employ a **manager–worker** paradigm.
+- The **main thread of each process** (including the master process) also **participates in task execution** (**P2P model**). This approach distinguishes *torcjulia* from Julia’s two primary engines for distributed computing: the built-in *Distributed* module and the *Dagger.jl* package, both of which employ a **manager–worker** paradigm.
 
 - During task submission and assignment, *torcjulia* uses an **internal mechanism to detect task-level dependencies** and dynamically adapts scheduling to: (a) maximize **worker utilization** and (b) satisfy all **dependencies**.
 
@@ -1202,9 +1208,17 @@ To evaluate the performance of *torcjulia*, we conducted experiments using **fou
 
 All experiments were conducted on the same computing system with the following specifications:
 
-| *CPU Model*           | *Sockets* | *Cores per Socket* | *Threads per Core* | *RAM*          | *Storage* | *OS*               | *Julia*  | *Dagger.jl* |
-|:-------------------:|:---------:|:-----------------:|:-----------------:|:--------------:|:---------:|:-----------------:|:--------:|:-----------:|
-| Intel Xeon Gold 6530 | 2         | 32                | 2                 | 251 GiB DDR4   | 3.4 TiB   | Ubuntu 22.04 LTS  | 1.12.1   | 0.19.2      |
+| Component         | Details                             |
+|:-----------------:|:-----------------------------------:|
+| *CPU Model*      | Intel Xeon Gold 6530                 |
+| *Sockets*        | 2                                    |
+| *Cores per Socket* | 32                                 |
+| *Threads per Core* | 2                                  |
+| *RAM*            | 251 GiB DDR4                         |
+| *Storage*        | 3.4 TiB                              |
+| *OS*             | Ubuntu 22.04 LTS                     |
+| *Julia*          | 1.12.1                               |
+| *Dagger.jl*      | 0.19.2                               |
 
 ### Parallel Hooke-Jeeves Optimization 
 The first case concerns the parallelization of the [Hooke-Jeeves][Hooke-Jeeves-link] optimization algorithm. This direct search method is a derivative-free optimization algorithm that uses a pattern search strategy to explore the search space along predefined directions. Its independence from gradient information makes it suitable for non-differentiable, discontinuous, or computationally expensive objective functions.
@@ -1226,7 +1240,7 @@ Parallelization is applied at the trial level. Each experiment optimizes the **R
 
 </br>
 
-*Figure 4* presents the runtime performance of *torcjulia*, *Distributed* and *Dagger* across different worker configurations. The right subfigure shows the speedup achieved by *torcjulia*. Thanks to its **MPI backend** and **work-stealing** mechanism, *torcjulia* scales better than *Distributed* and *Dagger*, especially as the number of workers increases, keeping efficiency **above 82%** with 32 processes.
+*Figure 4* presents the runtime performance of *torcjulia*, *Distributed* and *Dagger.jl* across different worker configurations. The right subfigure shows the speedup achieved by *torcjulia*. Thanks to its **MPI backend** and **work-stealing** mechanism, *torcjulia* scales better than *Distributed* and *Dagger.jl*, especially as the number of workers increases, keeping efficiency **above 82%** with 32 processes.
 
 *Figure 5* demonstrates the speedup achieved by *torcjulia* with hybrid parallelization. The results show good scaling. The observed saturation is attributed both to Amdahl’s law and the total number of threads approaching or exceeding the number of available physical cores (64). For example, when running with 16 MPI processes and 4 worker threads per process, since each process maintains also a server thread, the total number of threads becomes 80 (64 worker threads plus 16 server threads).
 
