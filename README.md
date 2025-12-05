@@ -31,8 +31,8 @@
   * [Submit and Wait](#submit-and-wait)
   * [Parallel Map](#parallel-map)
   * [Parallel Asynchronous Map](#parallel-asynchronous-map)
-  * [Parallel Starmap](#parallel-asynchronous-starmap)
-  * [Parallel Asynchronous Starmap](#parallel-starmap)
+  * [Parallel Starmap](#parallel-starmap)
+  * [Parallel Asynchronous Starmap](#parallel-asynchronous-starmap)
   * [Callback](#callback)
   * [Task Dependencies](#task-dependencies)
   * [Τask Priorities](#task-priorities)
@@ -48,7 +48,7 @@
   * [Parallel Scan](#parallel-scan)
   * [Shared MPI Windows](#shared-mpi-windows)
   * [Distributed Shared Memory via ArgoDSM](#distributed-shared-memory-via-argodsm)
-* [Perfomance Evaluation](#performance-evaluation)
+* [Performance Evaluation](#performance-evaluation)
   * [Hooke-Jeeves Optimization](#hooke-jeeves-optimization)
   * [Mandelbrot Set](#mandelbrot-set)
 
@@ -391,7 +391,7 @@ The server thread search for work starting from local priority queue. If no work
 
 The worker thread of the process with **MPI rank 1** becomes idle and starts looking for work. It first inspects its local priority queue, which is empty. It then scans its general-purpose task queues, from the highest (A) to the lowest level (N), but finds them all empty.
 
-Since no local tasks are pending,, the worker thread sends a task-stealing request via MPI to the **server thread** of the **process with MPI rank 0**. The server thread checks its node priority queue, which is also empty, then scans the its general-purpose task queues, beginning from the highest level. The first queue is empty, but the second-level queue contains a **pending task**. The server thread removes this task and sends it via MPI to the worker thread in the rank 1 process, which then executes it. 
+Since no local tasks are pending, the worker thread sends a task-stealing request via MPI to the **server thread** of the **process with MPI rank 0**. The server thread checks its node priority queue, which is also empty, then scans its general-purpose task queues, beginning from the highest level. The first queue is empty, but the second-level queue contains a **pending task**. The server thread removes this task and sends it via MPI to the worker thread in the rank 1 process, which then executes it. 
 
 ### Distributed Shared Memory (DSM) and On-Demand Arguments Transmission
 Optionally, *torcjulia* supports also one-sided communication via **Distributed Shared Memory (DSM)** using *ArgoDSM* and *MPI Shared Windows*. This allows tasks with large input data or arguments to share them **directly** and significantly **reduces communication overhead** by minimizing **unnecessary data copying**. For both *ArgoDSM* and *MPI Shared Windows*, *torcjulia* provides high-level functions that hide all low-level implementation details from the user.
