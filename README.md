@@ -1203,30 +1203,34 @@ All experiments were conducted on the same computing system with the following s
 
 | Component         | Details                               |
 |:-----------------:|:-----------------------------------:|
-| **CPU Model**      | Intel Xeon Gold 6530                 |
-| **Sockets**        | 2                                    |
-| **Cores per Socket** | 32                                 |
-| **Threads per Core** | 2                                  |
-| **RAM**            | 251 GiB DDR4                         |
-| **Storage**        | 3.4 TiB                              |
-| **OS**             | Ubuntu 22.04 LTS                     |
-| **Julia**          | 1.12.1                               |
-| **Dagger.jl**      | 0.19.2                               |
+| *CPU Model*      | Intel Xeon Gold 6530                 |
+| *Sockets*        | 2                                    |
+| *Cores per Socket* | 32                                 |
+| *Threads per Core* | 2                                  |
+| *RAM*            | 251 GiB DDR4                         |
+| *Storage*        | 3.4 TiB                              |
+| *OS*             | Ubuntu 22.04 LTS                     |
+| *Julia*          | 1.12.1                               |
+| *Dagger.jl*      | 0.19.2                               |
 
 
 ### Parallel Hooke-Jeeves Optimization 
-The [Hooke-Jeeves][Hooke-Jeeves-link] direct search method is a derivative-free optimization algorithm that uses a pattern search strategy to explore the search space along predefined directions. Its independence from gradient information makes it suitable for non-differentiable, discontinuous, or computationally expensive objective functions.
+The first case concerns the parallelization of the [Hooke-Jeeves][Hooke-Jeeves-link] optimization algorithm. This direct search method is a derivative-free optimization algorithm that uses a pattern search strategy to explore the search space along predefined directions. Its independence from gradient information makes it suitable for non-differentiable, discontinuous, or computationally expensive objective functions.
 
 Parallelization is applied at the trial level. Each experiment optimizes the **Rosenbrock** function with **32** variables, performing **65.536** trials with up to **5000** iterations per trial. Trials are distributed evenly across **500** tasks.
 
-</br>
-<p align = "center">
- <img src = "./doc/figures/hooke_jeeves_comparison.png"  alt = "Runtime performance and speedup (Hooke-Jeeves optimization)" width = 100%>
-    <br>
-    <em><i>Figure 4: Runtime performance and speedup (Hooke-Jeeves optimization)</i></em>
+<p align="center">
+  <picture>
+    <source srcset="./doc/figures/hooke_jeeves_comparison.png" media="(prefers-color-scheme: dark)">
+    <source srcset="./doc/figures/hooke_jeeves_comparison_light.png" media="(prefers-color-scheme: light)">
+    <img src="./doc/figures/hooke_jeeves_comparison.png" width="100%" alt="Runtime performance and speedup (Hooke-Jeeves optimization)">
+  </picture>
+  <br>
+  <em>Figure 4: Runtime performance and speedup (Hooke-Jeeves optimization)</em>
 </p>
 
-</br>
+>[!NOTE]
+> All experiments used the same random seed to generate the initial starting points. As a result, each run performed the same number of function evaluations.
 
 ### Mandelbrot Set 
 The [Mandelbrot set][Mandelbrot-link] is a fractal defined in the complex plane, widely used as a benchmark for parallel computing.
