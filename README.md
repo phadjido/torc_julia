@@ -417,10 +417,14 @@ Optionally, *torcjulia* supports also one-sided communication via **Distributed 
 *Figure 2* shows an overview of a parallel program using the PDSM system *ArgoDSM*:
 
 </br>
-<p align = "center">
- <img src = "./doc/figures/design/argoDSM.png"  alt = "Overview of ArgoDSM" width = 100%>
-    <br>
-    <em><i>Figure 2: Overview of ArgoDSM</i></em>
+<p align="center">
+  <picture>
+    <source srcset = "./doc/figures/design/ArgoDSM.png" media = "(prefers-color-scheme: dark)">
+    <source srcset = "./doc/figures/design/ArgoDSM_light.png" media = "(prefers-color-scheme: light)">
+    <img src="./doc/figures/design/ArgoDSM.png" width = "100%" alt = "Overview of ArgoDSM">
+  </picture>
+  <br>
+  <em><i>Figure 2: Overview of ArgoDSM</i></em>
 </p>
 
 </br>
@@ -432,10 +436,14 @@ Furthermore, when task stealing is enabled, task arguments are transmitted **on-
 The internal architecture of the *torcjulia* task-based engine is illustrated in the following figure:
 
 </br></br>
-<p align = "center">
- <img src = "./doc/figures/design/architecture_torcjulia.png"  alt = "Architecture of torcjulia" width = 100%>
-    <br>
-    <em><i>Figure 3: Architecture of torcjulia</i></em>
+<p align="center">
+  <picture>
+    <source srcset = "./doc/figures/design/architecture.png" media = "(prefers-color-scheme: dark)">
+    <source srcset = "./doc/figures/design/architecture_light.png" media = "(prefers-color-scheme: light)">
+    <img src="./doc/figures/design/architecture.png" width = "100%" alt = "Architecture of torcjulia">
+  </picture>
+  <br>
+  <em><i>Figure 3: Architecture of torcjulia</i></em>
 </p>
 
 ## Application Programming Interface (API)
