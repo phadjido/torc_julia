@@ -1,4 +1,5 @@
 *__.py
 *.dat
 *venv
-*.png
+/results
+/plots
