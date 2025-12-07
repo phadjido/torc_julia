@@ -50,7 +50,7 @@
   * [Distributed Shared Memory via ArgoDSM](#distributed-shared-memory-via-argodsm)
 * [Performance Evaluation](#performance-evaluation)
   * [Hooke-Jeeves Optimization](#hooke-jeeves-optimization)
-  * [Mandelbrot Set](#mandelbrot-set)
+  * [Estimation of Pi using Monte Carlo](#estimation-of-pi-using-monte-carlo)
 
 
 ## About
@@ -82,12 +82,12 @@ However, the aforementioned paradigms follow **different parallelism approaches*
 
 To address this, in 2024, ***Rabab Alomairy et al.*** released [Dagger.jl][Dagger-link], an open-source unified framework for task scheduling and execution across heterogeneous environments. Implemented on top of *Distributed* module, *Dagger.jl* **simplifies the development of computational workflows in Julia**, particularly for distributed systems with diverse accelerators. Heavily inspired by [Dask][Dask-link], its core functionality relies on a **directed acyclic graph (DAG)** task scheduler that allocates tasks **dynamically**.  
 
-Nevertheless, *Dagger.jl* exhibits several shortcomings, particularly with respect to performance. First, our experiments revealed that its automatically generated DAG is **not always computationally optimal**. Furthermore, it does not efficiently support **hybrid task-based parallelism**. Moreover, although *Dagger.jl* provides mechanisms for pinning tasks to available workers, it lacks support for **task prioritization**. In addition, *Dagger.jl* lacks native support for the **traditional MPI-based Single Program Multiple Data (SPMD) model** and, apart from the Map operation, does not provide other well-established **parallel algorithmic skeletons** (e.g., MapReduce, MapPairs, Scan).
+Nevertheless, *Dagger.jl* exhibits several shortcomings, particularly with respect to performance. First, our experiments revealed that its automatically generated DAG struggles with **irregular** tasks, particularly when **multi-level parallelism** is involved. This is primarily due to the lack of support for **remote task stealing**. Furthermore, *Dagger.jl* scheduler does not efficiently support **hybrid task-based parallelism**. Moreover, although *Dagger.jl* provides mechanisms for pinning tasks to available workers, it lacks support for **task prioritization**. In addition, *Dagger.jl* lacks native support for the **traditional MPI-based Single Program Multiple Data (SPMD) model** and, apart from the Map operation, does not provide other well-established **parallel algorithmic skeletons** (e.g., MapReduce, MapPairs, Scan).
 
 ### torcjulia
 The proposed framework, **torcjulia**, constitutes a **platform-agnostic**, **adaptive load balancing** library that orchestrates the scheduling of tasks on both **shared and distributed memory platforms**, adopting a **hybrid multi-level nested paralllelism scheme**. Unlike *Dagger.jl*, which is built on the Distributed module, *torcjulia* is implemented on top of the [MPI.jl][MPI.jl-link] package, the standard Julia wrapper for the portable MPI message passing system. For multithreading, it leverages the capabilities provided by Julia’s [Threads][Threads-link] submodule. To our knowledge, *torcjulia* is the first task-based engine written entirely in Julia, built on top of MPI, that supports **hybrid parallelism** and offers a **Pythonic API** inspired by established frameworks.
 
-In contrast to *Dagger.jl*, which is primarily intended for general-purpose, task-based parallelism, *torcjulia* targets **HPC workloads** and **tightly coupled applications** running on clusters and supercomputers. Rather than replacing *Dagger.jl*, our aim is to **broaden Julia’s HPC ecosystem** by offering a runtime that is both **platform- and language-agnostic**. Julia serves as a high-level, expressive frontend to this HPC substrate, while the underlying MPI-based engine can, in principle, be reused by other languages or environments.
+In contrast to *Dagger.jl*, which is primarily intended for general-purpose, task-based parallelism, *torcjulia* targets **HPC workloads** and **tightly coupled applications** running on clusters and supercomputers. Rather than replacing *Dagger.jl*, our aim is to **broaden Julia’s HPC ecosystem** by offering a runtime that is both **platform- and language-agnostic**. Specifically, Julia serves as a high-level, expressive frontend to this HPC substrate, while the underlying MPI-based engine can, in principle, be reused by other languages or environments.
 
 The key features of the proposed task-based runtime system are as follows:
 
@@ -387,10 +387,14 @@ The server thread search for work starting from local priority queue. If no work
 *Figure 1* illustrates the **task-stealing mechanism** in *torcjulia* using a simple example with **two** MPI processes, each with a single worker thread.
 
 </br>
-<p align = "center">
- <img src = "./doc/figures/task_stealing.png"  alt = "Task-stealing mechanism in torcjulia" width = 100%>
-    <br>
-    <em><i>Figure 1: Task-stealing mechanism in torcjulia</i></em>
+<p align="center">
+  <picture>
+    <source srcset = "./doc/figures/design/task_stealing.png" media = "(prefers-color-scheme: dark)">
+    <source srcset = "./doc/figures/design/task_stealing_light.png" media = "(prefers-color-scheme: light)">
+    <img src="./doc/figures/design/task_stealing.png" width = "100%" alt = "Task-stealing mechanism in torcjulia">
+  </picture>
+  <br>
+  <em><i>Figure 1: Task-stealing mechanism in torcjulia</i></em>
 </p>
 
 </br>
@@ -414,7 +418,7 @@ Optionally, *torcjulia* supports also one-sided communication via **Distributed 
 
 </br>
 <p align = "center">
- <img src = "./doc/figures/argoDSM.png"  alt = "Overview of ArgoDSM" width = 100%>
+ <img src = "./doc/figures/design/argoDSM.png"  alt = "Overview of ArgoDSM" width = 100%>
     <br>
     <em><i>Figure 2: Overview of ArgoDSM</i></em>
 </p>
@@ -429,7 +433,7 @@ The internal architecture of the *torcjulia* task-based engine is illustrated in
 
 </br></br>
 <p align = "center">
- <img src = "./doc/figures/architecture_torcjulia.png"  alt = "Architecture of torcjulia" width = 100%>
+ <img src = "./doc/figures/design/architecture_torcjulia.png"  alt = "Architecture of torcjulia" width = 100%>
     <br>
     <em><i>Figure 3: Architecture of torcjulia</i></em>
 </p>
@@ -1220,7 +1224,7 @@ All experiments were conducted on the same computing system with the following s
 | *Julia*          | 1.12.1                               |
 | *Dagger.jl*      | 0.19.2                               |
 
-### Parallel Hooke-Jeeves Optimization 
+### Hooke-Jeeves Optimization 
 The first case concerns the parallelization of the [Hooke-Jeeves][Hooke-Jeeves-link] optimization algorithm. This direct search method is a derivative-free optimization algorithm that uses a pattern search strategy to explore the search space along predefined directions. Its independence from gradient information makes it suitable for non-differentiable, discontinuous, or computationally expensive objective functions.
 
 Parallelization is applied at the trial level. Each experiment optimizes the **Rosenbrock** function with **32** variables, performing **65.536** trials with up to **5000** iterations per trial. Trials are distributed evenly across **500** tasks.
@@ -1230,9 +1234,9 @@ Parallelization is applied at the trial level. Each experiment optimizes the **R
 
 <p align="center">
   <picture>
-    <source srcset="./doc/figures/evaluation/hooke_jeeves_comparison.png" media="(prefers-color-scheme: dark)">
-    <source srcset="./doc/figures/evaluation/hooke_jeeves_comparison_light.png" media="(prefers-color-scheme: light)">
-    <img src="./doc/figures/hooke_jeeves_comparison.png" width="100%" alt="Runtime performance and speedup (Hooke-Jeeves optimization)">
+    <source srcset = "./doc/figures/evaluation/hooke_jeeves/hooke_jeeves.png" media = "(prefers-color-scheme: dark)">
+    <source srcset = "./doc/figures/evaluation/hooke_jeeves/hooke_jeeves_light.png" media = "(prefers-color-scheme: light)">
+    <img src = "./doc/figures/evaluation/hooke_jeeves/hooke_jeeves.png" width = "100%" alt = "Runtime performance and speedup (Hooke-Jeeves optimization)">
   </picture>
   <br>
   <em>Figure 4: Runtime performance and speedup (Hooke-Jeeves optimization)</em>
@@ -1247,21 +1251,50 @@ Parallelization is applied at the trial level. Each experiment optimizes the **R
 <br>
 <p align="center">
   <picture>
-    <source srcset="./doc/figures/evaluation/hooke_jeeves_hybrid.png" media="(prefers-color-scheme: dark)">
-    <source srcset="./doc/figures/evaluation/hooke_jeeves_hybrid_light.png" media="(prefers-color-scheme: light)">
-    <img src="./doc/figures/evaluation/hooke_jeeves_hybrid.png" width="70%" alt="Hybrid parallelism (Hooke-Jeeves optimization)">
+    <source srcset = "./doc/figures/evaluation/hooke_jeeves/hooke_jeeves_hybrid.png" media = "(prefers-color-scheme: dark)">
+    <source srcset = "./doc/figures/evaluation/hooke_jeeves/hooke_jeeves_hybrid_light.png" media = "(prefers-color-scheme: light)">
+    <img src = "./doc/figures/evaluation/hooke_jeeves/hooke_jeeves_hybrid.png" width = "70%" alt = "Hybrid parallelism (Hooke-Jeeves optimization)">
   </picture>
   <br>
   <em>Figure 5: Hybrid parallelism (Hooke-Jeeves optimization)</em>
 </p>
 
 
+## Estimation of Pi using Monte Carlo
+The second case investigates the parallel estimation of π using the Monte Carlo method. Random points are generated within a square that surrounds a circle of radius *r*. The value of π is estimated from the ratio of points falling inside the circle to the total number of generated points. Since the area of the circle is πr² and the area of the square is 4r², the theoretical ratio of their areas is π/4. Thus, π can be approximated as:
 
-### Mandelbrot Set 
-The second case concerns the parallel computation of points in the [Mandelbrot set][Mandelbrot-link] and the generation of the corresponding fractal image. The Mandelbrot set is a fractal defined in the complex plane and is widely used as a benchmark for parallel computing.
+$$
+\pi \approx 4 \times \frac{N_{\text{in}}}{N_{\text{total}}}
+$$
 
-Parallelization is applied at the **row-block** level. Each experiment computes the Mandelbrot set on a **8000 × 5000** pixel grid with up to **10.000** iterations per point. Computation is divided evenly across **300 tasks**, each responsible for a contiguous block of image rows.
+where $N_{\text{in}}$ denotes the number of points inside the circle and $N_{\text{out}}$  the total number of generated points.
 
+Parallelization is applied to the generation and evaluation of the points. Each experiment generates $250.000^2$ points, which are evenly distributed across 250 tasks. Increasing the number of sampled points improves the statistical accuracy of the π estimation.
+
+<p align="center">
+  <picture>
+    <source srcset = "./doc/figures/evaluation/pi_mc/pi_mc.png" media = "(prefers-color-scheme: dark)">
+    <source srcset = "./doc/figures/evaluation/pi_mc/pi_mc_light.png" media = "(prefers-color-scheme: light)">
+    <img src = "./doc/figures/evalutation/pi_mc/pi_mc.png" width = "100%" alt = "Runtime performance and speedup (Monte Carlo estimation of π)">
+  </picture>
+  <br>
+  <em>Figure 6: Runtime performance and speedup (Monte Carlo estimation of π)</em>
+</p>
+
+</br>
+
+As in the previous case, *torcjulia* achieves slightly better performance than *Distributed*. However, the difference between the two is smaller than in the Hooke-Jeeves optimization scenario, likely because the tasks generated here are **regular**. Regarding, *Dagger.jl*, it continues to exhibit scaling issues.
+
+<br>
+<p align="center">
+  <picture>
+    <source srcset = "./doc/figures/evaluation/pi_mc/pi_mc_hybrid.png" media = "(prefers-color-scheme: dark)">
+    <source srcset = "./doc/figures/evaluation/pi_mc/pi_mc_hybrid_light.png" media = "(prefers-color-scheme: light)">
+    <img src = "./doc/figures/evaluation/pi_mc/pi_mc_hybrid.png" width = "70%" alt = "Hybrid parallelism (Monte Carlo estimation of π)">
+  </picture>
+  <br>
+  <em>Figure 7: Hybrid parallelism (Monte Carlo estimation of π)</em>
+</p>
 
 
 
@@ -1292,4 +1325,3 @@ Parallelization is applied at the **row-block** level. Each experiment computes 
 [julia-mapReduce-link]: https://docs.julialang.org/en/v1/base/collections/#Base.mapreduce-Tuple{Any,%20Any,%20Any}
 [torcpy-link]: https://github.com/IBM/torc_py
 [Hooke-Jeeves-link]: https://media.neliti.com/media/publications/411591-review-of-hooke-and-jeeves-direct-search-b7dfccd7.pdf
-[Mandelbrot-link]: https://complex-analysis.com/content/mandelbrot_set.html
