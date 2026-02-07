@@ -21,7 +21,7 @@ function main()
         push!(tasks, torcjulia.submit(work, i))
     end
 
-    torcjulia.torc_wait()
+    torcjulia.wait()
     end_time = time()
     torcjulia.disable_stealing()
 
@@ -37,7 +37,7 @@ function main()
         push!(tasks, torcjulia.submit(work, i, qid = 1))
     end
 
-    torcjulia.torc_wait()
+    torcjulia.wait()
     end_time = time()
 
     for task in tasks

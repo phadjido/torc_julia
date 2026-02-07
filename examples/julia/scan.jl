@@ -10,7 +10,7 @@ function main()
     chunksize = 100; extra = 4
 
     t0 = time_ns() * 1e-9
-    result = torcjulia.torc_scan(_op, a; chunksize = chunksize, mode = "exclusive", extra = extra)
+    result = torcjulia.scan(_op, a; chunksize = chunksize, mode = "exclusive", extra = extra)
     elapsed = time_ns() * 1e-9 - t0
 
     println("results (first 50): ", result[1:50])

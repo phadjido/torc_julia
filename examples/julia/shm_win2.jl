@@ -32,19 +32,19 @@ function main()
 
     q = 0
     torcjulia.submit(foo, A, 1, 10, qid = q, forced_node = true)
-    torcjulia.torc_wait()
+    torcjulia.wait()
 
     q = (q  + 1) % torcjulia.num_nodes()
     torcjulia.submit(bar, A, 1, 100, qid = q, forced_node = true)
-    torcjulia.torc_wait()
+    torcjulia.wait()
 
     q = (q  + 1) % torcjulia.num_nodes()
     torcjulia.submit(foo, A, 1, 1000, qid = q, forced_node = true)
-    torcjulia.torc_wait()
+    torcjulia.wait()
 
     q = (q  + 1) % torcjulia.num_nodes()
     torcjulia.submit(bar, A, 1, 10000, qid = q, forced_node = true)
-    torcjulia.torc_wait()
+    torcjulia.wait()
 
     println("main: A => $(A[1])")
 end

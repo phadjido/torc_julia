@@ -17,7 +17,7 @@ function fib(n::UInt64)
         else
             task1 = torcjulia.submit(fib, n_1)
             task2 = torcjulia.submit(fib, n_2)
-            torcjulia.torc_wait(; return_completed = false)  
+            torcjulia.wait(; return_completed = false)  
             result = torcjulia.result(task1) + torcjulia.result(task2)
         end
     end

@@ -55,7 +55,7 @@ function main()
 
     fut_c = torcjulia.submit(subtask_c; futures = (fut_a, fut_b))
 
-    torcjulia.torc_wait()
+    torcjulia.wait()
 
     result_c = torcjulia.result(fut_c)
     println("[Main] Result of subtask_c: $result_c")

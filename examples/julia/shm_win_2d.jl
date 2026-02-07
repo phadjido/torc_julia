@@ -29,7 +29,7 @@ function main()
         torcjulia.submit(_op_2d, A, i; qid = i-1, forced_node = true)
     end
 
-    torcjulia.torc_wait()
+    torcjulia.wait()
 
     println("updated 2D shared array -> $A")
 end

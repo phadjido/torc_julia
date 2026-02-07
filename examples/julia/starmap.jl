@@ -11,7 +11,7 @@ bias = 4; extra = 2
 
 function main()
     start_time = time_ns() * 1e-9
-    res = torcjulia.torc_starmap(g, data; chunksize = 5, args = (extra,), bias = bias)
+    res = torcjulia.starmap(g, data; chunksize = 5, args = (extra,), bias = bias)
     end_time = time_ns() * 1e-9
 
     println("result -> $res")

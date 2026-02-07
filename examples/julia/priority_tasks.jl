@@ -25,7 +25,7 @@ function independent_task_func(i)
 end
 
 function main()
-    torcjulia.enable_stealing()
+    # torcjulia.enable_stealing()
     Random.seed!(150)
     num_priority_tasks = 25
     num_independent_tasks = 15
@@ -40,7 +40,7 @@ function main()
         torcjulia.submit(priority_task_func, i, p; priority = p)
     end
 
-    torcjulia.torc_wait()
+    torcjulia.wait()
     println(Crayon(foreground=:magenta)("\nAll tasks completed!"))
 end
 

@@ -40,11 +40,11 @@ function main()
     torcjulia.enable_stealing()
     
     println("Starting fetch...")
-    fetch_ar = torcjulia.torc_map_async(fetch_data, 1:8; 
+    fetch_ar = torcjulia.map_async(fetch_data, 1:8; 
         callback = r -> println("✓ Fetch callback: $(length(r)) items ready"))
     
     println("Independent comps...")
-    compute_ar = torcjulia.torc_map_async(expensive_computation, [5000, 7000, 10000];
+    compute_ar = torcjulia.map_async(expensive_computation, [5000, 7000, 10000];
         callback = r -> println("✓ Compute callback: $r"))
     
     println("Waiting for fetch...")
@@ -52,7 +52,7 @@ function main()
     println("Fetch complete: $(length(fetched_data)) items\n")
     
     println("Processing data...")
-    process_ar = torcjulia.torc_map_async(process_data, fetched_data; chunksize = 2,
+    process_ar = torcjulia.map_async(process_data, fetched_data; chunksize = 2,
         callback = r -> println("✓ Process callback: $(length(r)) items processed"))
     
     println("Waiting for computations...")
@@ -64,11 +64,11 @@ function main()
     println("Processing complete\n")
     
     println("Aggregating...")
-    agg_ar = torcjulia.torc_map_async(aggregate_results, [processed_data];
+    agg_ar = torcjulia.map_async(aggregate_results, [processed_data];
         callback = r -> println("✓ Aggregate callback: $(r[1])"))
     
     println("Batch processing...")
-    batch_ar = torcjulia.torc_map_async(process_batch, [[1,2,3], [4,5,6], [7,8,9], [10,11,12]];
+    batch_ar = torcjulia.map_async(process_batch, [[1,2,3], [4,5,6], [7,8,9], [10,11,12]];
         callback = r -> println("✓ Batch callback: $r"))
     
     final_agg = torcjulia.get(agg_ar)

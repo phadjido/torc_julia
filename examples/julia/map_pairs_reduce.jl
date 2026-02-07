@@ -17,10 +17,10 @@ end
 a = 1:2000; b = 100:-1:1
 
 function main()
-    # torcjulia.enable_stealing()
+    torcjulia.enable_stealing()
     t0 = time_ns() * 1e-9
 
-    result = torcjulia.torc_mapPairsReduce(g, reduce_, a, b; chunksize = 500)
+    result = torcjulia.mapPairsReduce(g, reduce_, a, b; chunksize = 500)
 
     elapsed = time_ns() * 1e-9 - t0
 

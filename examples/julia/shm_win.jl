@@ -26,7 +26,7 @@ function main()
         torcjulia.submit(_op, i, A = A, qid = i-1, forced_node = true)
     end
 
-    torcjulia.torc_wait()
+    torcjulia.wait()
 
     println("updated shared array -> $A")
 end

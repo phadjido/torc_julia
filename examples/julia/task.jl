@@ -1,7 +1,7 @@
 include(joinpath(@__DIR__, "..", "..", "src", "torcjulia.jl"))
 import .torcjulia
 
-function _work(a, b; c=0, d=0)
+function _work(a, b; c = 0, d = 0)
     sleep(0.1 + 0.05*rand())
     return a + b + c + d
 end
@@ -20,7 +20,7 @@ function main()
         println("Task $i keyword args: ", torcjulia.kw_input(t))
     end
 
-    torcjulia.torc_wait(tasks)
+    torcjulia.wait(tasks)
 
     results = [torcjulia.result(t) for t in tasks]
     println("Results: ", results)

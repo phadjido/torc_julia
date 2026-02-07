@@ -28,16 +28,16 @@ function main_async()
     
     data_tuples = [(i, i*10) for i in 1:10]  
     println("starting starmap async...")
-    combined_ar = torcjulia.torc_starmap_async(
+    combined_ar = torcjulia.starmap_async(
         combine_values, data_tuples;
         callback = r -> println("starmap callback: processed $(length(r)) items")
     )
 
     numbers = collect(1:10) 
     println("starting map async...")
-    squared_ar = torcjulia.torc_map_async(
+    squared_ar = torcjulia.map_async(
         square_value, numbers;
-        chunksize = UInt(5),
+        chunksize = 5,
         callback = r -> println("map callback: processed $(length(r)) items")
     )
 
@@ -52,7 +52,7 @@ function main_async()
     println("starmap length: $(length(combined_results))")
     println("map length: $(length(squared_results))")
 
-    agg_ar = torcjulia.torc_map_async(
+    agg_ar = torcjulia.map_async(
         aggregate_results, [combined_results, squared_results];
         callback = r -> println("aggregation callback: done")
     )

@@ -17,7 +17,7 @@ function main()
     torcjulia.enable_stealing()
     
     start_time = time_ns() * 1e-9
-    res1d_col = torcjulia.torc_reduce(
+    res1d_col = torcjulia.reduce(
         _op,
         mat;
         args = (2,),
@@ -29,7 +29,7 @@ function main()
     println("total time: $(round(end_time - start_time, digits = 5)) seconds")
 
     start_time = time_ns() * 1e-9
-    res1d_row = torcjulia.torc_reduce(
+    res1d_row = torcjulia.reduce(
         _op,
         mat;
         args = (2,),
@@ -41,7 +41,7 @@ function main()
     println("total time: $(round(end_time - start_time, digits = 5)) seconds")
 
     start_time = time_ns() * 1e-9
-    res2d_col = torcjulia.torc_reduce(
+    res2d_col = torcjulia.reduce(
         _op,
         mat;
         args = (2,),
@@ -54,7 +54,7 @@ function main()
     println("total time: $(round(end_time - start_time, digits = 5)) seconds")
 
     start_time = time_ns() * 1e-9
-    res2d_row = torcjulia.torc_reduce(
+    res2d_row = torcjulia.reduce(
         _op,
         mat;
         args = (2,),

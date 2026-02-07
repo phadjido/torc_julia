@@ -28,7 +28,7 @@ end
 
 function torc_gather()
     _ = [torcjulia.submit(_torc_mpi_gather_task, qid = i) for i in 0:_size - 1]
-    torcjulia.torc_wait()
+    torcjulia.wait()
       
 end
 
@@ -55,7 +55,7 @@ end
 
 function torc_allreduce()
     _ = [torcjulia.submit(_torc_mpi_allreduce_task, qid = i) for i in 0:_size - 1]
-    torcjulia.torc_wait()
+    torcjulia.wait()
       
 end
 

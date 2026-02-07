@@ -16,7 +16,7 @@ function main()
     t0 = time_ns() * 1e-9
 
     tasks = [torcjulia.submit(work, x) for x in inputs]
-    torcjulia.torc_wait(tasks)
+    torcjulia.wait(tasks)
 
     elapsed = time_ns() * 1e-9 - t0
 

@@ -10,7 +10,7 @@ data = 1:100_000
 function main()
     t0 = time_ns() * 1e-9
 
-    filtered_data = torcjulia.torc_filter(is_even, data; chunksize = 2_000)
+    filtered_data = torcjulia.filter(is_even, data; chunksize = 2_000)
 
     elapsed = time_ns() * 1e-9 - t0
     

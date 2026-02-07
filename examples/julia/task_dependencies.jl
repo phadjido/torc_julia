@@ -61,7 +61,7 @@ function task_4(res2, res3)
     fut_c = torcjulia.submit(subtask_c, fut_a, fut_b)
     fut_d = torcjulia.submit(subtask_d, fut_c)
 
-    torcjulia.torc_wait()
+    torcjulia.wait()
 
     final_result = torcjulia.result(fut_d)
     println("[Task 4] Final result of subtasks chain: $final_result")
@@ -75,7 +75,7 @@ function main()
     fut_3 = torcjulia.submit(task_3)
     _ = torcjulia.submit(task_4, fut_2, fut_3)
 
-    torcjulia.torc_wait()
+    torcjulia.wait()
 end
 
 torcjulia.start(main)
