@@ -286,7 +286,7 @@ function init()
     if TORC_USE_SERVER
         # start the server tpinned to the last thread of the thread pool for each MPI process
         ThreadPinning.@spawnat Threads.nthreads() server_thread()
-        wait(server_thread_lock)
+        Base.wait(server_thread_lock)
 
     end
 
@@ -822,7 +822,7 @@ end
 
 Wait for the given tasks or all submitted tasks to complete
 """
-function torc_wait(tasks::Union{Vector{TorcTask}, Nothing} = nothing; return_completed::Bool = false)
+function wait(tasks::Union{Vector{TorcTask}, Nothing} = nothing; return_completed::Bool = false)
     isnothing(tasks) || return _waitspec(tasks, return_completed)
    
     _waitall(return_completed)
@@ -949,12 +949,12 @@ function _terminate_server_threads()
 end
 
 """
-    torc_finalize(MPI_finalize::Bool)
+    finalize(MPI_finalize::Bool)
 
 Finalize the TORCJULIA runtime: wait for server threads exit, free shared memory if allocated and (optionally) finalize MPI
 """
-function torc_finalize(MPI_finalize::Bool)
-    TORC_USE_SERVER ? wait(server_thread_lock) : nothing
+function finalize(MPI_finalize::Bool)
+    TORC_USE_SERVER ? Base.wait(server_thread_lock) : nothing
    
     _torc_stats(); torc_stolen[] = 0
 
@@ -1072,20 +1072,20 @@ function _parse_sharedmem_args(args...; kwargs...)
             ptr = UInt(pointer_from_objref(x))
             return haskey(torc_shm, ptr) ? ptr : x
         elseif x isa Tuple
-            return map(_replace, x)
+            return Base.map(_replace, x)
         elseif x isa NamedTuple
-            return map(_replace, x)
+            return Base.map(_replace, x)
         elseif x isa Dict
             return Dict(k => _replace(v) for (k,v) in x)
         elseif isstructtype(typeof(x))
-            fvals = map(f -> _replace(getfield(x, f)), fieldnames(typeof(x)))
+            fvals = Base.map(f -> _replace(getfield(x, f)), fieldnames(typeof(x)))
             return (typeof(x))(fvals...)
         else
             return x
         end
     end
 
-    map(_replace, args), map(_replace, NamedTuple(kwargs))
+    Base.map(_replace, args), Base.map(_replace, NamedTuple(kwargs))
 end
 
 """
@@ -1102,16 +1102,16 @@ function _restore_sharedmem_args(args...; kwargs...)
             return x
 
         elseif x isa Tuple
-            return tuple(map(_restore, x)...)
+            return tuple(Base.map(_restore, x)...)
 
         elseif x isa NamedTuple
-            return NamedTuple{keys(x)}(map(_restore, values(x)))
+            return NamedTuple{keys(x)}(Base.map(_restore, values(x)))
 
         elseif x isa Dict
             return Dict(k => _restore(v) for (k,v) in x)
 
         elseif isstructtype(typeof(x))
-            fvals = map(f -> _restore(getfield(x, f)), fieldnames(typeof(x)))
+            fvals = Base.map(f -> _restore(getfield(x, f)), fieldnames(typeof(x)))
             return (typeof(x))(fvals...)
 
         else
@@ -1119,7 +1119,7 @@ function _restore_sharedmem_args(args...; kwargs...)
         end
     end
 
-    map(_restore, args), map(_restore, NamedTuple(kwargs))
+    Base.map(_restore, args), Base.map(_restore, NamedTuple(kwargs))
 end
 
 """
@@ -1216,7 +1216,7 @@ function spmd(func, args...; counted = true, return_completed = true, kwargs...)
 end
 
 """
-    torc_map(func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)
+    map(func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)
 
 Parallel version of `map` that applies `func` to elements from `iterables`
 
@@ -1234,10 +1234,10 @@ When multiple iterables are provided, `func` is applied to tuples of correspondi
 Flattened vector of results
 
 # Example
-- `torc_map(f, [1,2,3])` → `[f(1), f(2), f(3)]`
-- `torc_map(f, [1,2], [3,4])` → `[f(1,3), f(2,4)]`
+- `map(f, [1,2,3])` → `[f(1), f(2), f(3)]`
+- `map(f, [1,2], [3,4])` → `[f(1,3), f(2,4)]`
 """
-function torc_map(func, iterables...; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
+function map(func, iterables...; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
                   counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                   args::Tuple = (), kwargs...)
     # parallel equivalent of Python's built-in map.
@@ -1267,7 +1267,7 @@ function torc_map(func, iterables...; chunksize::Union{Int, Nothing} = nothing, 
 end
 
 """
-    torc_starmap(func, iterable; chunksize = nothing, qid = -1, counted = true, 
+    starmap(func, iterable; chunksize = nothing, qid = -1, counted = true, 
                  forced_node = false, priority = TaskPriority.low, args = (), kwargs...)
 
 Parallel version of Python's `itertools.starmap`, applying `func` to each element of `iterable`  
@@ -1285,9 +1285,9 @@ by unpacking its contents as arguments to `func`
 Flattened vector of results
 
 # Example
-- `data = [(1,2), (3,4)]`: `torc_starmap(f, data)` → `[f(1,2), f(3,4)]
+- `data = [(1,2), (3,4)]`: `starmap(f, data)` → `[f(1,2), f(3,4)]
 """
-function torc_starmap(func, iterable; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
+function starmap(func, iterable; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
                       counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                       args::Tuple = (), kwargs...)
     # parallel equivalent of Python's built-in starmap
@@ -1319,7 +1319,7 @@ function torc_starmap(func, iterable; chunksize::Union{Int, Nothing} = nothing, 
     _waitall(false)
     
     results = [result(t) for t in futures]
-    chunksize == 1 ? results : reduce(vcat, results; init = T[])
+    chunksize == 1 ? results : foldl(vcat, results, init = T[])
 end
 
 mutable struct AsyncResult
@@ -1341,7 +1341,7 @@ function get(ar::AsyncResult)
 end
 
 """
-    torc_map_async(func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, 
+    map_async(func, iterables...; chunksize = nothing, qid = -1, counted = true, forced_node = false, 
                    priority = TaskPriority.low, callback = nothing, args = (), kwargs...)
 
 Asynchronous parallel version of `map` (similar to Python's `multiprocessing.Pool.map_async`)
@@ -1361,10 +1361,10 @@ An `AsyncResult` object containing the submitted tasks
 Use `ready()`, `wait_map()` and `get()` to monitor or retrieve results
 
 # Example
-res = torc_map_async((x,y) -> x+y, [1,2,3], [4,5,6])
+res = map_async((x,y) -> x+y, [1,2,3], [4,5,6])
 get(res)  # waits for completion and returns [5,7,9]
 """
-function torc_map_async(func, iterables...; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
+function map_async(func, iterables...; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
                         counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                         callback = nothing, args::Tuple = (), kwargs...)
     items = zip(iterables...) 
@@ -1397,7 +1397,7 @@ function torc_map_async(func, iterables...; chunksize::Union{Int, Nothing} = not
 end
 
 """
-    torc_starmap_async(func, iterable; chunksize = nothing, qid = -1, counted = true, forced_node = false,
+    starmap_async(func, iterable; chunksize = nothing, qid = -1, counted = true, forced_node = false,
                       priority = TaskPriority.low, callback = nothing, args = (), kwargs...)
 
 Asynchronous parallel version of Python's `itertools.starmap` combined with `map_async`
@@ -1418,11 +1418,11 @@ Use `ready()`, `wait_map()` and`get()` to monitor or retrieve results
 
 # Example
 data = [(1,2), (3,4), (5,6)]
-res = torc_starmap_async((x,y) -> x+y, data)
+res = starmap_async((x,y) -> x+y, data)
 get(res)  # waits for completion and returns [3,7,11]
 """
 
-function torc_starmap_async(func, iterable; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
+function starmap_async(func, iterable; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
                             counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                             callback = nothing, args::Tuple = (), kwargs...)
     chunksize = something(chunksize, max(cld(length(iterable), ctx[].num_procs * TORC_NUM_WORKERS), 1))
@@ -1453,7 +1453,7 @@ function torc_starmap_async(func, iterable; chunksize::Union{Int, Nothing} = not
 end
 
 """
-    torc_reduce(func, data; chunksize = nothing, direction = :column, mode = "1d", qid = -1,
+    reduce(func, data; chunksize = nothing, direction = :column, mode = "1d", qid = -1,
                 counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)
 
 Parallel associative reduction over a vector or matrix
@@ -1478,13 +1478,13 @@ Reduced value: a scalar for 2D reductions, or a vector/scalar for 1D reductions 
 
 # Example
 data = [1, 2, 3, 4]
-torc_reduce(+, data)  # returns 10
+reduce(+, data)  # returns 10
 
 mat = [1 2; 3 4]
-torc_reduce(+, mat, direction = :column, mode = "2d")  # returns 10
-torc_reduce(+, mat, direction = :column, mode = "1d")  # returns [4,6] (column-wise sum)
+reduce(+, mat, direction = :column, mode = "2d")  # returns 10
+reduce(+, mat, direction = :column, mode = "1d")  # returns [4,6] (column-wise sum)
 """
-function torc_reduce(func, data; chunksize::Union{Int, Nothing} = nothing, direction::Symbol = :column, mode::String = "1d", qid::Int = -1, 
+function reduce(func, data; chunksize::Union{Int, Nothing} = nothing, direction::Symbol = :column, mode::String = "1d", qid::Int = -1, 
                      counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                      args::Tuple = (), kwargs...)
     # performs associative reductions. supports 1D/2D (2D: supported only for matrices) reductions on vectors or matrices (row-wise or column-wise)
@@ -1510,9 +1510,9 @@ function torc_reduce(func, data; chunksize::Union{Int, Nothing} = nothing, direc
     ndim = isa(data, AbstractVector) ? length(data) : (direction === :column ? size(data, 1) : size(data, 2))
     if ndim == 1
         return (data isa AbstractVector ? data[1] : (mode === "1d" ? (direction === :column ? data[1, :] : data[:, 1]) :
-                (direction === :column ? torc_reduce(func, data[1, :]; chunksize = chunksize, qid = qid, 
+                (direction === :column ? reduce(func, data[1, :]; chunksize = chunksize, qid = qid, 
                 forced_node = forced_node, priority = priority, args = args, kwargs...) 
-                : torc_reduce(func, data[:, 1]; chunksize = chunksize, qid = qid, 
+                : reduce(func, data[:, 1]; chunksize = chunksize, qid = qid, 
                 forced_node = forced_node, priority = priority, args = args, kwargs...))))
     end
     
@@ -1593,7 +1593,7 @@ function torc_reduce(func, data; chunksize::Union{Int, Nothing} = nothing, direc
 end
 
 """
-    torc_mapReduce(map_func, reduce_func, iterables...; chunksize = nothing, direction = :column, mode = "1d", qid = -1,
+    mapReduce(map_func, reduce_func, iterables...; chunksize = nothing, direction = :column, mode = "1d", qid = -1,
                    counted = true, forced_node = false, priority = TaskPriority.low,
                    args = (), kwargs...)
 
@@ -1620,19 +1620,19 @@ aggregating with `reduce_func`
 
 # Example
 data = [1, 2, 3, 4]
-torc_mapReduce(x -> x^2, +, data)  # returns 30 (sum of squares)
+mapReduce(x -> x^2, +, data)  # returns 30 (sum of squares)
 """
-function torc_mapReduce(map_func, reduce_func, iterables...; chunksize::Union{Int, Nothing} = nothing, 
+function mapReduce(map_func, reduce_func, iterables...; chunksize::Union{Int, Nothing} = nothing, 
                             direction::Symbol = :column, mode::String = "1d", qid::Int = -1, 
                             counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                             args::Tuple = (), kwargs...)
     chunksize = something(chunksize, max(cld(length(iterables[1]), ctx[].num_procs * TORC_NUM_WORKERS), 1))
 
     # 1 -> map
-    map_items = torc_map(map_func, iterables...; chunksize = chunksize, qid = qid, counted = counted, forced_node = forced_node,
+    map_items = map(map_func, iterables...; chunksize = chunksize, qid = qid, counted = counted, forced_node = forced_node,
                          priority = priority, args = args, kwargs...)
     # 2 -> reduce
-    torc_reduce(reduce_func, map_items; chunksize = chunksize, direction = direction, mode = mode, qid = qid, counted = counted,
+    reduce(reduce_func, map_items; chunksize = chunksize, direction = direction, mode = mode, qid = qid, counted = counted,
                 forced_node = forced_node, priority = priority, args = args, kwargs...)
 end
 
@@ -1687,7 +1687,7 @@ function torc_filter(func, iterables...; chunksize::Union{Int, Nothing} = nothin
 end
 
 """
-    torc_mapPairs(func, xs, ys; chunksize=nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)
+    mapPairs(func, xs, ys; chunksize=nothing, qid = -1, counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)
 
 Apply `func` to all pairs `(x, y)` from vectors `xs` and `ys` in parallel
 
@@ -1705,9 +1705,9 @@ Matrix of size `length(xs) * length(ys)` containing `func(x, y)` for each `(x, y
 # Example
 xs = [1, 2]
 ys = [10, 20]
-torc_mapPairs((x, y) -> x + y, xs, ys)  # returns [11 21; 12 22]
+mapPairs((x, y) -> x + y, xs, ys)  # returns [11 21; 12 22]
 """
-function torc_mapPairs(func::Function, xs::AbstractVector, ys::AbstractVector; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
+function mapPairs(func::Function, xs::AbstractVector, ys::AbstractVector; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
                        counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                        args::Tuple = (), kwargs...)
     nx, ny = length(xs), length(ys)
@@ -1732,7 +1732,7 @@ function torc_mapPairs(func::Function, xs::AbstractVector, ys::AbstractVector; c
 end
 
 """
-    torc_mapPairsReduce(map_func, reduce_func, xs, ys; chunksize = nothing, direction = :column, mode = "1d", qid = -1,
+    mapPairsReduce(map_func, reduce_func, xs, ys; chunksize = nothing, direction = :column, mode = "1d", qid = -1,
                         counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)
 
 Parallel map-pairs followed by reduction: applies `map_func` to all `(x, y)` pairs from `xs` and `ys`, then reduces the results with `reduce_func`
@@ -1758,24 +1758,24 @@ Reduced result computed from applying `map_func` over all `(x, y)` pairs and agg
 # Example
 xs = [1, 2]
 ys = [10, 20]
-torc_mapPairsReduce((x, y) -> x*y, +, xs, ys)  # returns 90 (1*10 + 1*20 + 2*10 + 2*20)
+mapPairsReduce((x, y) -> x*y, +, xs, ys)  # returns 90 (1*10 + 1*20 + 2*10 + 2*20)
 """
-function torc_mapPairsReduce(map_func::Function, reduce_func::Function, xs::AbstractVector, ys::AbstractVector; chunksize::Union{Int, Nothing} = nothing, 
+function mapPairsReduce(map_func::Function, reduce_func::Function, xs::AbstractVector, ys::AbstractVector; chunksize::Union{Int, Nothing} = nothing, 
                             direction::Symbol = :column, mode::String = "1d", qid::Int = -1, counted::Bool = true, forced_node::Bool = false, 
                             priority::TaskPriorityLevel = TaskPriority.low, args::Tuple = (), kwargs...)
 
     chunksize = something(chunksize, max(cld(length(xs) * length(ys), ctx[].num_procs * TORC_NUM_WORKERS), 1))
     
     # 1 -> pairs from map
-    mapPair_mat = torc_mapPairs(map_func, xs, ys; chunksize = chunksize, qid = qid, counted = counted,
+    mapPair_mat = mapPairs(map_func, xs, ys; chunksize = chunksize, qid = qid, counted = counted,
                                 forced_node = forced_node, priority = priority, args = args, kwargs...)
     # 2 -> reduce
-    torc_reduce(reduce_func, mapPair_mat; chunksize = chunksize, direction = direction, mode = mode, qid = qid, counted = counted,
+    reduce(reduce_func, mapPair_mat; chunksize = chunksize, direction = direction, mode = mode, qid = qid, counted = counted,
                 forced_node = forced_node, priority = priority, args = args, kwargs...)
 end
 
 """
-    torc_scan(func, data; chunksize = nothing, mode = "inclusive", identity = nothing, qid = -1,
+    scan(func, data; chunksize = nothing, mode = "inclusive", identity = nothing, qid = -1,
               counted = true, forced_node = false, priority = TaskPriority.low, args = (), kwargs...)
 
 Compute the parallel prefix scan (cumulative reduction) of a vector `data` using the associative function `func`
@@ -1795,13 +1795,13 @@ Vector of the same length as `data` containing the cumulative results of `func`
 
 # Example
 data = [1, 2, 3, 4]
-torc_scan(+, data)
+scan(+, data)
 # => [1, 3, 6, 10]  # inclusive sum scan
 
-torc_scan(+, data, mode = "exclusive")
+scan(+, data, mode = "exclusive")
 # => [0, 1, 3, 6]   # exclusive sum scan, using zero as identity
 """
-function torc_scan(func::Function, data::AbstractVector; chunksize::Union{Int, Nothing} = nothing, mode::String = "inclusive", 
+function scan(func::Function, data::AbstractVector; chunksize::Union{Int, Nothing} = nothing, mode::String = "inclusive", 
                    identity::Union{Any, Nothing} = nothing, qid::Int = -1, counted::Bool = true, forced_node::Bool = false, 
                    priority::TaskPriorityLevel = TaskPriority.low, args::Tuple = (), kwargs...)
     
