@@ -60,6 +60,29 @@ const TORC_STEALING_ENABLED = Ref(get(ENV, "TORC_STEALING", "False") == "True")
 const TORC_SERVER_YIELDTIME = (arg = tryparse(Float64, get(ENV, "TORC_SERVER_YIELDTIME", "0.01"))) === nothing ? 0.01 : arg
 const TORC_WORKER_YIELDTIME = (arg = tryparse(Float64, get(ENV, "TORC_WORKER_YIELDTIME", "0.01"))) === nothing ? 0.01 : arg
 
+@enum DistributionPolicy ROUND_ROBIN LOCAL RANDOM WRR
+
+function _parse_policy(policy::Union{String, Symbol})
+    _policy = policy isa String ? uppercase(strip(policy)) : string(policy)
+    
+    for _cand_policy in instances(DistributionPolicy)
+        if string(_cand_policy) == _policy
+            return _cand_policy
+        end
+    end
+    
+    if ctx[].rank == 0
+        _supported = join([join(uppercasefirst.(split(lowercase(replace(string(inst), "_" => "-")), "-")), "-") for inst in instances(DistributionPolicy)], ", ")
+        @warn "Invalid task distribution policy: $policy -> falling back to Round-Robin (supported policies: $_supported)"
+    end
+
+    DistributionPolicy(0)
+end
+
+const TORC_DISTRIBUTION_POLICY = Ref(_parse_policy(get(ENV, "TORC_DISTRIBUTION_POLICY", "ROUND_ROBIN")))
+
+const node_weights = Ref(Int[]); node_weights_cumsum =  Ref(Int[])
+
 const TORC_NUM_WORKERS, TORC_USE_SERVER = let
     nthreads = Threads.nthreads()
     multiprocess = (ctx[].num_procs > 1)
@@ -337,13 +360,15 @@ Create and submit a TorcTask for execution
 `priority` sets the task priority
 """
 function submit(func::Function, args...; qid::Int = -1, callback::Union{Function, Nothing} = nothing, async_callback::Bool = true, counted::Bool = true, forced_node::Bool = false, 
-                priority::TaskPriorityLevel = TaskPriority.low, kwargs...)
-
+                priority::TaskPriorityLevel = TaskPriority.low, distribution_policy::Union{Function, Symbol, Nothing} = nothing, kwargs...)
+    
     # qid (when given by the user) corresponds to the rank of the MPI process that holds the desired queue
     if qid != -1 && (qid < 0 || qid >= ctx[].num_procs)
-        @error "submit: invalid qid value ($qid)" "qid must be between 0 and $(ctx[].num_procs - 1)"
+        @error "submit: invalid qid value ($qid) - qid must be between 0 and $(ctx[].num_procs - 1)"
         throw(ArgumentError("submit: invalid qid value ($qid)"))
     end
+
+    qid = !isnothing(distribution_policy) ? _assign_task(distribution_policy) : qid
     
     # if SHM arrays exist in args/kwargs, replace them with shm ptr
     _args, _kwargs = !isempty(torc_shm) ? (_parse_sharedmem_args(args...; kwargs...)) : (args, NamedTuple(kwargs))
@@ -356,8 +381,7 @@ function submit(func::Function, args...; qid::Int = -1, callback::Union{Function
 
     # rr if the user didn't provide a specific node id
     if qid == -1
-        _qid = Threads.atomic_add!(torc_last_qid, UInt(1)) % (ctx[].num_procs * TORC_NUM_WORKERS)
-        qid = trunc(UInt, _qid / TORC_NUM_WORKERS); task[:forced_node] = false
+       qid = _assign_task(TORC_DISTRIBUTION_POLICY[]); task[:forced_node] = false
     end
     
     task[:cbtask] = !isnothing(callback) ? create_cb_task(callback, counted, priority, task[:level]) : nothing
@@ -818,7 +842,7 @@ function wait_tasks_scheduler_loop()
 end
 
 """
-    torc_wait(tasks = nothing; return_completed = false)
+    wait(tasks = nothing; return_completed = false)
 
 Wait for the given tasks or all submitted tasks to complete
 """
@@ -1199,6 +1223,48 @@ function _capture_time_stats(submit_t::UInt64, start_t::UInt64, end_t::UInt64)
     push!(node_tasks_execution_time, end_t - start_t)
     
     nothing
+end
+
+function _assign_task(policy::Union{Symbol, Function, DistributionPolicy})
+    if policy isa Function
+        node = policy()
+        
+        if node isa Integer && 0 <= node < ctx[].num_procs
+            return node
+        end
+        
+        @warn "submit: task assignment failed - provided distribution policy returned invalid value: $node (must be an integer between 0 and $(ctx[].num_procs - 1) -> task will be reassigned"
+        policy = "ROUND_ROBIN"
+    end
+    
+    policy = policy isa Symbol ? _parse_policy(policy) : policy
+
+    if policy == ROUND_ROBIN
+        _qid = Threads.atomic_add!(torc_last_qid, UInt(1)) % (ctx[].num_procs * TORC_NUM_WORKERS)
+        return trunc(UInt, _qid / TORC_NUM_WORKERS)
+    end
+
+    if policy == WRR
+        if isempty(node_weights[])
+            @warn "Weighted Round-Robin (WRR) requires weights to be set beforehand -> falling back to Round-Robin"
+            _set_scheduling_policy(:ROUND_ROBIN)
+            
+            _qid = Threads.atomic_add!(torc_last_qid, UInt(1)) % (ctx[].num_procs * TORC_NUM_WORKERS)
+            return trunc(UInt, _qid / TORC_NUM_WORKERS)
+        end
+
+        _qid = Threads.atomic_add!(torc_last_qid, UInt(1)) % (node_weights_cumsum[][end])
+        _node_idx = searchsortedfirst(node_weights_cumsum[], _qid + 1)
+
+        return UInt(_node_idx - 1)
+    end
+    
+    if policy == LOCAL
+        return ctx[].rank
+    end
+
+    # policy == RANDOM
+    rand(0:ctx[].num_procs - 1)
 end
 
 """
@@ -1637,7 +1703,7 @@ function mapReduce(map_func, reduce_func, iterables...; chunksize::Union{Int, No
 end
 
 """
-    torc_filter(func, iterables...; chunksize = nothing, qid = -1,
+    filter(func, iterables...; chunksize = nothing, qid = -1,
                 counted = true, forced_node = false, priority = TaskPriority.low,
                 args = (), kwargs...)
 
@@ -1660,9 +1726,9 @@ A collection of the same type as the input, containing only the elements that sa
 
 # Example
 a = [1, 2, 3, 4]
-torc_filter(x -> x % 2 == 0, a)  # returns [2, 4]
+filter(x -> x % 2 == 0, a)  # returns [2, 4]
 """
-function torc_filter(func, iterables...; chunksize::Union{Int, Nothing} = nothing,  qid::Int = -1, 
+function filter(func, iterables...; chunksize::Union{Int, Nothing} = nothing,  qid::Int = -1, 
                             counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
                             args::Tuple = (), kwargs...)
 
@@ -1917,6 +1983,28 @@ _reg_shared_mem(ptr::UInt, buffer, win::MPI_mod.Win) = torc_shm[ptr] = (buffer, 
 Retrieve the shared memory array associated with the given pointer
 """
 _get_shared_mem(ptr::UInt) = haskey(torc_shm, ptr) ? torc_shm[ptr][1] : nothing
+
+function _set_scheduling_policy(policy::Symbol, weights::Union{Vector{Int}, Nothing})
+    if policy == :WRR
+        if isnothing(weights)
+            @warn "Node weights not provided for Weighted Round-Robin (WRR) -> falling back to Round-Robin"
+            policy = :ROUND_ROBIN
+        elseif length(weights) != ctx[].num_procs
+            @warn "Weights size ($(length(weights))) doesn't match the number of nodes ($(ctx[].num_procs)) -> falling back to Round-Robin"
+            policy = :ROUND_ROBIN
+        else
+            spmd(() -> begin
+                TORC_DISTRIBUTION_POLICY[] = _parse_policy(policy)
+                node_weights[] = weights
+                node_weights_cumsum[] = cumsum(node_weights[]) 
+            end, counted = false, forced_node = true)
+        end
+    end
+
+    spmd(() -> begin
+        TORC_DISTRIBUTION_POLICY[] = _parse_policy(policy)
+    end, counted = false, forced_node = true)
+end
 
 function _enable_stealing()
     # using `forced_node = true` ensures that TORC_STEALING_ENABLED is correctly updated 
