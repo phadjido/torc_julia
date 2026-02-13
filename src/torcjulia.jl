@@ -4,9 +4,9 @@ include("runtime.jl")
 import .runtime: submit, result, input, kw_input, wait, finalize, init,
                  launch, spmd, map, starmap, reduce, map_async,
                  mapReduce, ready, get, filter, starmap_async, scan, shm_alloc,
-                 mapPairs, mapPairsReduce, ctx, _torc_tls_get_id, gettime,
+                 mapPairs, mapPairsReduce, ctx, _torc_tls_get_id, gettime, launch_mpi_workers,
                  set_logger_level, _enable_stealing, TaskPriority, TorcTask, TORC_NUM_WORKERS
-export submit, result, input, kw_input, wait, start, set_logger_level, spmd, map, starmap, scan, shm_alloc,
+export submit, result, input, kw_input, wait, start, set_logger_level, spmd, map, starmap, scan, shm_alloc, launch_mpi_workers,
        reduce, ready, get, map_async, starmap_async, mapReduce, filter, mapPairs, mapPairsReduce, TaskPriority, TorcTask, gettime
 
 const node_id = () -> runtime.ctx[].rank

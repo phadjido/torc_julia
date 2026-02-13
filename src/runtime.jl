@@ -29,7 +29,7 @@ end
 
 logger.init_logger(Logging.Debug)
 
-struct MPIContext{T}
+mutable struct MPIContext{T}
     comm::T
     rank::UInt
     num_procs::UInt
@@ -83,12 +83,12 @@ const TORC_DISTRIBUTION_POLICY = Ref(_parse_policy(get(ENV, "TORC_DISTRIBUTION_P
 
 const node_weights = Ref(Int[]); node_weights_cumsum =  Ref(Int[])
 
-const TORC_NUM_WORKERS, TORC_USE_SERVER = let
+TORC_NUM_WORKERS, TORC_USE_SERVER = let
     nthreads = Threads.nthreads()
     multiprocess = (ctx[].num_procs > 1)
 
     # When running with more than one MPI process, torcjulia requires
-    # at least 2 threads per process: 1 server thread and 1 worker thread
+    # at least 2 threads per process: 1 server   thread and 1 worker thread
     if (multiprocess && nthreads < 2) && ctx[].rank == 0
         @error "torcjulia requires at least 2 threads per process when running with multiple MPI processes"
         
@@ -96,7 +96,6 @@ const TORC_NUM_WORKERS, TORC_USE_SERVER = let
     end
 
     num_workers = multiprocess ? (nthreads - 1) : nthreads
-
     (num_workers, multiprocess)
 end
 
@@ -124,6 +123,8 @@ const server_thread_lock = Threads.Event(true)
 
 const completed_tasks_lock = Threads.SpinLock()
 const dependent_tasks_lock = Threads.SpinLock()
+
+const launch_node_lock = Threads.SpinLock()
 
 """
     _torc_tls_get_id()
@@ -280,6 +281,18 @@ const node_tasks_execution_time = ConcurrentQueue{UInt}()
 Initialize the runtime for torcjulia (starts the server thread if MPI num_procs > 1)
 """
 function init()
+    if MPI_mod.Comm_get_parent() != MPI_mod.COMM_NULL
+        parent_comm = MPI_mod.Comm_get_parent()
+        ctx[].comm = MPI_mod.Intercomm_merge(parent_comm, true)
+        ctx[].rank = MPI_mod.Comm_rank(ctx[].comm) 
+        ctx[].num_procs = MPI_mod.Comm_size(ctx[].comm) 
+        
+        if !TORC_USE_SERVER
+            global TORC_NUM_WORKERS -= 1
+            global TORC_USE_SERVER = true
+        end
+    end
+
     if ctx[].rank == 0
 
         provided = MPI_mod.Query_thread()
@@ -710,14 +723,11 @@ function server_thread()
             end
 
             "enable_stealing" => begin
-                # not needed as spmd with the forced_node flag handles this and secures that tasks are not stolen
-                # so enable/disable of stea;ing can be achieved by setting forced_node appropriately at task submission
                 TORC_STEALING_ENABLED[] = true
 
             end
 
             "disable_stealing" => begin
-                # deprecated (see enable_stealing)
                 TORC_STEALING_ENABLED[] = false
 
             end
@@ -1952,6 +1962,71 @@ function shm_alloc(dim::Tuple{Vararg{Int}}, T::Type)
     mem
 end
 
+function launch_mpi_workers(; num_procs::Int = 1,  weights::Union{Vector{Int}, Nothing} = nothing)
+    function _launch_mpi_workers(; num_procs, weights)
+        intercomm = MPI_mod.Comm_spawn(
+                    joinpath(Sys.BINDIR, "julia"),
+                    [
+                        "--threads=$(TORC_NUM_WORKERS + (TORC_USE_SERVER ? 1 : 0))",
+                        PROGRAM_FILE
+                    ],
+                    num_procs,
+                    ctx[].comm
+                )
+        
+        ctx[].comm = MPI_mod.Intercomm_merge(intercomm, false)
+        ctx[].num_procs = MPI_mod.Comm_size(ctx[].comm)
+        
+        if TORC_DISTRIBUTION_POLICY[] == WRR
+            append!(node_weights[], weights)
+            node_weights_cumsum[] = cumsum(node_weights[])
+        end
+         node_weights_cumsum[] = TORC_DISTRIBUTION_POLICY[]  == WRR ? cumsum(node_weights[]) : node_weights_cumsum[]
+
+        MPI_mod.Barrier(ctx[].comm)
+
+        if ctx[].rank == 0
+            function _set_policy(policy::DistributionPolicy, weights::Union{Vector{Int}, Nothing})
+                TORC_DISTRIBUTION_POLICY[] = policy
+                
+                if policy == WRR
+                    node_weights[] = weights
+                    node_weights_cumsum[] = cumsum(weights)
+                end
+               
+            end
+
+            message = TORC_STEALING_ENABLED[] ? "enable_stealing" : "disable_stealing"
+            foreach(node -> MPI_mod.send(Dict(:type => message), ctx[].comm; dest = Int(node), tag = TORC_SERVER_TAG), (ctx[].num_procs - num_procs):(ctx[].num_procs - 1))
+            
+            tasks = [submit(_set_policy, TORC_DISTRIBUTION_POLICY[], node_weights[]; qid = Int(node), priority = TaskPriority.high, counted = false, forced_node = true) 
+                            for node in (ctx[].num_procs - num_procs):(ctx[].num_procs - 1)]
+            
+            wait(tasks)
+        end
+    end
+      
+    lock(launch_node_lock) do
+        if TORC_DISTRIBUTION_POLICY[] == WRR
+            if isnothing(weights)
+                @error "Node launch aborted: Weighted Round-Robin (WRR) policy requires node weights"
+                return 
+                
+            elseif length(weights) != num_procs
+                @error "Node launch aborted: expected $(num_procs) weights for WRR, got $(length(weights))"
+                return
+            end
+        end
+
+        spmd(_launch_mpi_workers; num_procs = num_procs, priority = TaskPriority.high, weights = weights, counted = false, forced_node = true)
+    end
+end
+
+# function terminate_mpi_worker(; proc_id::Int)
+    
+    
+# end
+
 """
     _alloc_shared_memwin(size::Tuple{Vararg{Int}}, type::Type, master::UInt)
 
@@ -2010,26 +2085,26 @@ function _enable_stealing()
     # using `forced_node = true` ensures that TORC_STEALING_ENABLED is correctly updated 
     # on each node individually, preventing race conditions where a worker thread on 
     # a node (that has already set TORC_STEALING_ENABLED to true) steals one of the tasks
-    spmd(() -> (TORC_STEALING_ENABLED[] = true), counted = false, forced_node = true)
+    spmd(() -> (TORC_STEALING_ENABLED[] = true), priority = TaskPriority.high, counted = false, forced_node = true)
 end
 
 function _disable_stealing()
     # using `forced_node = true` ensures that TORC_STEALING_ENABLED is correctly updated 
     # on each node individually, preventing race conditions where a worker thread on 
     # a node (that has already set TORC_STEALING_ENABLED to true) steals one of the tasks
-    spmd(() -> (TORC_STEALING_ENABLED[] = false), counted = false, forced_node = true)
+    spmd(() -> (TORC_STEALING_ENABLED[] = false), priority = TaskPriority.high, counted = false, forced_node = true)
 end
 
 function _enable_stealing_()
     # deprecated
     TORC_STEALING_ENABLED[] = true
-    foreach(node -> MPI_mod.send(Dict(:type => "enable_stealing"), ctx[].comm; dest = node, tag = TORC_SERVER_TAG), 1:(ctx[].num_procs - 1))
+    foreach(node -> MPI_mod.send(Dict(:type => "enable_stealing"), ctx[].comm; dest = Int(node), tag = TORC_SERVER_TAG), 1:(ctx[].num_procs - 1))
 end
 
 function _disable_stealing_()
     # deprecated
     TORC_STEALING_ENABLED[] = false
-    foreach(node -> MPI_mod.send(Dict(:type => "disable_stealing"), ctx[].comm; dest = node, tag = TORC_SERVER_TAG), 1:(ctx[].num_procs - 1))
+    foreach(node -> MPI_mod.send(Dict(:type => "disable_stealing"), ctx[].comm; dest = Int(node), tag = TORC_SERVER_TAG), 1:(ctx[].num_procs - 1))
 end
 
 function gettime()
