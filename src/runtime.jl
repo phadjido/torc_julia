@@ -103,6 +103,7 @@ const torc_tls_id = fill(Int(-1), Threads.nthreads()) # maps the os-level thread
 const torc_tls_curr_task = [Ref{Dict{Symbol, Any}}() for _ in 1:TORC_NUM_WORKERS] # stores a reference to the task currently running on each worker-thread
 
 const torc_shm = Dict{UInt, Tuple{Any, MPI_mod.Win}}() # SHM registry: maps shm ptr → (shared array, MPI window)
+const torc_local_to_master = Dict{UInt, UInt}()        # Outbound tasks with local key that originally failed: maps local_ptr → master_ptr
 
 # thread-safe task queue for low-priority tasks (TaskPriority.low) with TORC_QUEUE_LEVELS nested levels
 const torc_queue = [ConcurrentQueue{Union{Dict{Symbol, Any}, Nothing}}() for _ in 1:(TORC_QUEUE_LEVELS)] 
@@ -1104,7 +1105,8 @@ function _parse_sharedmem_args(args...; kwargs...)
 
         if x isa AbstractArray
             ptr = UInt(pointer_from_objref(x))
-            return haskey(torc_shm, ptr) ? ptr : x
+            # return haskey(torc_shm, ptr) ? ptr : x
+            return haskey(torc_local_to_master, ptr) ? torc_local_to_master[ptr] : x
         elseif x isa Tuple
             return Base.map(_replace, x)
         elseif x isa NamedTuple
@@ -1131,6 +1133,9 @@ function _restore_sharedmem_args(args...; kwargs...)
     function _restore(x)
         if x isa UInt && haskey(torc_shm, x)
             return _get_shared_mem(x)
+
+        elseif x isa UInt && haskey(torc_local_to_master, x)
+            return _get_shared_mem(torc_local_to_master[x])
 
         elseif x isa Number || x isa String || x isa Type || x === nothing
             return x
@@ -2057,7 +2062,13 @@ end
 
 Register a shared memory window in shm registry
 """
-_reg_shared_mem(ptr::UInt, buffer, win::MPI_mod.Win) = torc_shm[ptr] = (buffer, win)
+
+function _reg_shared_mem(ptr::UInt, buffer, win::MPI_mod.Win) 
+    torc_shm[ptr] = (buffer, win)
+
+    local_ptr = UInt(pointer_from_objref(buffer))
+    torc_local_to_master[local_ptr] = ptr
+end
 
 """
     _get_shared_mem(ptr::UInt)
