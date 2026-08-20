@@ -1955,11 +1955,18 @@ function shm_alloc(dim::Tuple{Vararg{Int}}, T::Type)
     for rank in filter(r -> r != Int(ctx[].rank), 0:(Int(ctx[].num_procs) - 1))
         submit(_alloc_shared_memwin, dim, T, ctx[].rank; qid = rank, forced_node = true, counted = false)
     end
+    
+    win, arr = MPI_mod.Win_allocate_shared(Array{T}, (ctx[].rank == ctx[].rank ? dim : (0,)), ctx[].comm)
+    ctx[].rank != ctx[].rank ? arr = MPI_mod.Win_shared_query(Array{T}, dim, win; rank = ctx[].rank) : nothing
+    
+    ptr = ctx[].rank == ctx[].rank ? UInt(pointer_from_objref(arr)) : UInt(0)
+    ptr = MPI_mod.bcast(ptr, ctx[].comm; root = ctx[].rank)
+    
+    _reg_shared_mem(ptr, arr, win)
 
-    mem = _alloc_shared_memwin(dim, T, ctx[].rank)
     _waitall(false)
-
-    mem
+    
+    arr
 end
 
 function launch_mpi_workers(; num_procs::Int = 1,  weights::Union{Vector{Int}, Nothing} = nothing)
@@ -2036,13 +2043,13 @@ allowing other nodes to access it via MPI shared memory
 function _alloc_shared_memwin(size::Tuple{Vararg{Int}}, type::Type, master::UInt)
     win, arr = MPI_mod.Win_allocate_shared(Array{type}, (ctx[].rank == master ? size : (0,)), ctx[].comm)
     ctx[].rank != master ? arr = MPI_mod.Win_shared_query(Array{type}, size, win; rank = master) : nothing
-
+    
     ptr = ctx[].rank == master ? UInt(pointer_from_objref(arr)) : UInt(0)
     ptr = MPI_mod.bcast(ptr, ctx[].comm; root = master)
-
+    
     _reg_shared_mem(ptr, arr, win)
-
-    arr
+    
+    return
 end
 
 """
