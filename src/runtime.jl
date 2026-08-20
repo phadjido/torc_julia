@@ -88,7 +88,7 @@ TORC_NUM_WORKERS, TORC_USE_SERVER = let
     multiprocess = (ctx[].num_procs > 1)
 
     # When running with more than one MPI process, torcjulia requires
-    # at least 2 threads per process: 1 server   thread and 1 worker thread
+    # at least 2 threads per process: 1 server thread and 1 worker thread
     if (multiprocess && nthreads < 2) && ctx[].rank == 0
         @error "torcjulia requires at least 2 threads per process when running with multiple MPI processes"
         
@@ -103,7 +103,7 @@ const torc_tls_id = fill(Int(-1), Threads.nthreads()) # maps the os-level thread
 const torc_tls_curr_task = [Ref{Dict{Symbol, Any}}() for _ in 1:TORC_NUM_WORKERS] # stores a reference to the task currently running on each worker-thread
 
 const torc_shm = Dict{UInt, Tuple{Any, MPI_mod.Win}}() # SHM registry: maps shm ptr → (shared array, MPI window)
-const torc_local_to_master = Dict{UInt, UInt}()        # Outbound tasks with local key that originally failed: maps local_ptr → master_ptr
+const torc_local_to_master = Dict{UInt, UInt}()        # maps local ptr -> (master's) shared win ptr
 
 # thread-safe task queue for low-priority tasks (TaskPriority.low) with TORC_QUEUE_LEVELS nested levels
 const torc_queue = [ConcurrentQueue{Union{Dict{Symbol, Any}, Nothing}}() for _ in 1:(TORC_QUEUE_LEVELS)] 
@@ -384,7 +384,7 @@ function submit(func::Function, args...; qid::Int = -1, callback::Union{Function
 
     qid = !isnothing(distribution_policy) ? _assign_task(distribution_policy) : qid
     
-    # if SHM arrays exist in args/kwargs, replace them with shm ptr
+    # if MPI SHM arrays exist in args/kwargs, replace them with shm ptr
     _args, _kwargs = !isempty(torc_shm) ? (_parse_sharedmem_args(args...; kwargs...)) : (args, NamedTuple(kwargs))
 
     task = create_task(func, callback, async_callback, counted, forced_node, priority, _args...; _kwargs...)
@@ -1961,11 +1961,8 @@ function shm_alloc(dim::Tuple{Vararg{Int}}, T::Type)
         submit(_alloc_shared_memwin, dim, T, ctx[].rank; qid = rank, forced_node = true, counted = false)
     end
     
-    win, arr = MPI_mod.Win_allocate_shared(Array{T}, (ctx[].rank == ctx[].rank ? dim : (0,)), ctx[].comm)
-    ctx[].rank != ctx[].rank ? arr = MPI_mod.Win_shared_query(Array{T}, dim, win; rank = ctx[].rank) : nothing
-    
-    ptr = ctx[].rank == ctx[].rank ? UInt(pointer_from_objref(arr)) : UInt(0)
-    ptr = MPI_mod.bcast(ptr, ctx[].comm; root = ctx[].rank)
+    win, arr = MPI_mod.Win_allocate_shared(Array{T}, dim, ctx[].comm)
+    ptr = MPI_mod.bcast(UInt(pointer_from_objref(arr)), ctx[].comm; root = ctx[].rank)
     
     _reg_shared_mem(ptr, arr, win)
 
@@ -2046,11 +2043,10 @@ Allocate a shared memory window of the given type and size on the master node,
 allowing other nodes to access it via MPI shared memory
 """
 function _alloc_shared_memwin(size::Tuple{Vararg{Int}}, type::Type, master::UInt)
-    win, arr = MPI_mod.Win_allocate_shared(Array{type}, (ctx[].rank == master ? size : (0,)), ctx[].comm)
-    ctx[].rank != master ? arr = MPI_mod.Win_shared_query(Array{type}, size, win; rank = master) : nothing
+    win, arr = MPI_mod.Win_allocate_shared(Array{type}, (0,), ctx[].comm)
+    arr = MPI_mod.Win_shared_query(Array{type}, size, win; rank = master)
     
-    ptr = ctx[].rank == master ? UInt(pointer_from_objref(arr)) : UInt(0)
-    ptr = MPI_mod.bcast(ptr, ctx[].comm; root = master)
+    ptr = MPI_mod.bcast(UInt(0), ctx[].comm; root = master)
     
     _reg_shared_mem(ptr, arr, win)
     
@@ -2066,8 +2062,7 @@ Register a shared memory window in shm registry
 function _reg_shared_mem(ptr::UInt, buffer, win::MPI_mod.Win) 
     torc_shm[ptr] = (buffer, win)
 
-    local_ptr = UInt(pointer_from_objref(buffer))
-    torc_local_to_master[local_ptr] = ptr
+    torc_local_to_master[UInt(pointer_from_objref(buffer))] = ptr
 end
 
 """
