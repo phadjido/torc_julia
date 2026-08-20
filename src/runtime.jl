@@ -1764,7 +1764,7 @@ function filter(func, iterables...; chunksize::Union{Int, Nothing} = nothing,  q
     _waitall(false)
 
     results = [result(t) for t in futures]
-    _constr(chunksize == 1 ? T[something(x) for x in raw_results if x !== nothing] : reduce(vcat, results; init = T[]))
+    _constr(chunksize == 1 ? T[something(x) for x in results if x !== nothing] : reduce(vcat, results; init = T[]))
 end
 
 """
