@@ -621,7 +621,7 @@ Attempt to steal a task from the queue of other MPI nodes
 """
 function steal()
     task = Dict(:type => "nowork"); request = Dict(:type => "steal")
-    for node in filter(x -> x != ctx[].rank, 0:ctx[].num_procs - 1)
+    for node in Base.filter(x -> x != ctx[].rank, 0:ctx[].num_procs - 1)
         torc_terminate_flag && return task
 
         MPI_mod.send(request, ctx[].comm; dest = node, tag = TORC_SERVER_TAG)
@@ -1764,7 +1764,7 @@ function filter(func, iterables...; chunksize::Union{Int, Nothing} = nothing,  q
     _waitall(false)
 
     results = [result(t) for t in futures]
-    _constr(chunksize == 1 ? T[something(x) for x in results if x !== nothing] : reduce(vcat, results; init = T[]))
+    _constr(chunksize == 1 ? T[something(x) for x in results if x !== nothing] : Base.reduce(vcat, results; init = T[]))
 end
 
 """
@@ -1957,7 +1957,7 @@ end
 Allocate a shared memory array of type `T` with dimensions `dim` on all MPI nodes
 """
 function shm_alloc(dim::Tuple{Vararg{Int}}, T::Type)
-    for rank in filter(r -> r != Int(ctx[].rank), 0:(Int(ctx[].num_procs) - 1))
+    for rank in Base.filter(r -> r != Int(ctx[].rank), 0:(Int(ctx[].num_procs) - 1))
         submit(_alloc_shared_memwin, dim, T, ctx[].rank; qid = rank, forced_node = true, counted = false)
     end
     
