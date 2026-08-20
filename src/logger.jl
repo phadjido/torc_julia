@@ -27,7 +27,18 @@ mutable struct TorcLogger <: AbstractLogger
 end
 
 Logging.min_enabled_level(l::TorcLogger) = l.min_level
-Logging.shouldlog(l::TorcLogger, level, _m, g, id) = level >= l.min_level
+
+function Logging.shouldlog(l::TorcLogger, level, _m, g, id)
+    if level < l.min_level
+        return false
+    end
+    
+    if level == Logging.Debug || level == Logging.Info
+        return occursin("torcjulia", string(_m))
+    end
+
+    true
+end
 
 function Logging.handle_message(l::TorcLogger, level, msg, _m, g, id, file, line; kwargs...)
     t = Dates.format(now(), "yyyy-mm-dd HH:MM:SS.sss")
