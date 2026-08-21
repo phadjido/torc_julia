@@ -125,7 +125,6 @@ const server_thread_lock = Threads.Event(true)
 const completed_tasks_lock = Threads.SpinLock()
 const dependent_tasks_lock = Threads.SpinLock()
 
-# const launch_node_lock = Threads.SpinLock()
 
 """
     _torc_tls_get_id()
