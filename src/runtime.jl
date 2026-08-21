@@ -125,7 +125,7 @@ const server_thread_lock = Threads.Event(true)
 const completed_tasks_lock = Threads.SpinLock()
 const dependent_tasks_lock = Threads.SpinLock()
 
-const launch_node_lock = Threads.SpinLock()
+# const launch_node_lock = Threads.SpinLock()
 
 """
     _torc_tls_get_id()
@@ -283,6 +283,7 @@ Initialize the runtime for torcjulia (starts the server thread if MPI num_procs 
 """
 function init()
     if MPI_mod.Comm_get_parent() != MPI_mod.COMM_NULL
+        sleep(5)
         parent_comm = MPI_mod.Comm_get_parent()
         ctx[].comm = MPI_mod.Intercomm_merge(parent_comm, true)
         ctx[].rank = MPI_mod.Comm_rank(ctx[].comm) 
@@ -1972,63 +1973,77 @@ function shm_alloc(dim::Tuple{Vararg{Int}}, T::Type)
 end
 
 function launch_mpi_workers(; num_procs::Int = 1,  weights::Union{Vector{Int}, Nothing} = nothing)
-    function _launch_mpi_workers(; num_procs, weights)
-        intercomm = MPI_mod.Comm_spawn(
-                    joinpath(Sys.BINDIR, "julia"),
-                    [
-                        "--threads=$(TORC_NUM_WORKERS + (TORC_USE_SERVER ? 1 : 0))",
-                        PROGRAM_FILE
-                    ],
-                    num_procs,
-                    ctx[].comm
-                )
-        
-        ctx[].comm = MPI_mod.Intercomm_merge(intercomm, false)
-        ctx[].num_procs = MPI_mod.Comm_size(ctx[].comm)
-        
-        if TORC_DISTRIBUTION_POLICY[] == WRR
-            append!(node_weights[], weights)
-            node_weights_cumsum[] = cumsum(node_weights[])
-        end
-         node_weights_cumsum[] = TORC_DISTRIBUTION_POLICY[]  == WRR ? cumsum(node_weights[]) : node_weights_cumsum[]
-
-        MPI_mod.Barrier(ctx[].comm)
-
-        if ctx[].rank == 0
-            function _set_policy(policy::DistributionPolicy, weights::Union{Vector{Int}, Nothing})
-                TORC_DISTRIBUTION_POLICY[] = policy
-                
-                if policy == WRR
-                    node_weights[] = weights
-                    node_weights_cumsum[] = cumsum(weights)
-                end
-               
-            end
-
-            message = TORC_STEALING_ENABLED[] ? "enable_stealing" : "disable_stealing"
-            foreach(node -> MPI_mod.send(Dict(:type => message), ctx[].comm; dest = Int(node), tag = TORC_SERVER_TAG), (ctx[].num_procs - num_procs):(ctx[].num_procs - 1))
+    if TORC_DISTRIBUTION_POLICY[] == WRR
+        if isnothing(weights)
+            @error "Node launch aborted: Weighted Round-Robin (WRR) policy requires node weights"
+            return 
             
-            tasks = [submit(_set_policy, TORC_DISTRIBUTION_POLICY[], node_weights[]; qid = Int(node), priority = TaskPriority.high, counted = false, forced_node = true) 
-                            for node in (ctx[].num_procs - num_procs):(ctx[].num_procs - 1)]
-            
-            wait(tasks)
+        elseif length(weights) != num_procs
+            @error "Node launch aborted: expected $(num_procs) weights for WRR, got $(length(weights))"
+            return
         end
     end
-      
-    lock(launch_node_lock) do
-        if TORC_DISTRIBUTION_POLICY[] == WRR
-            if isnothing(weights)
-                @error "Node launch aborted: Weighted Round-Robin (WRR) policy requires node weights"
-                return 
-                
-            elseif length(weights) != num_procs
-                @error "Node launch aborted: expected $(num_procs) weights for WRR, got $(length(weights))"
-                return
-            end
-        end
 
-        spmd(_launch_mpi_workers; num_procs = num_procs, priority = TaskPriority.high, weights = weights, counted = false, forced_node = true)
+    spmd(_launch_mpi_workers; num_procs = num_procs, priority = TaskPriority.high, weights = weights, counted = false, forced_node = true)
+
+    return
+end
+
+function _launch_mpi_workers(; num_procs, weights)
+    threads = TORC_NUM_WORKERS + (TORC_USE_SERVER ? 1 : 0)
+
+    if VERSION >= v"1.12"
+        threads = "$threads,0"
     end
+
+    intercomm = MPI_mod.Comm_spawn(
+                joinpath(Sys.BINDIR, "julia"),
+                [
+                    "--threads=$threads",
+                    PROGRAM_FILE
+                ],
+                num_procs,
+                ctx[].comm
+            )
+
+    ctx[].comm = MPI_mod.Intercomm_merge(intercomm, false)
+    ctx[].num_procs = MPI_mod.Comm_size(ctx[].comm)
+    
+    if TORC_DISTRIBUTION_POLICY[] == WRR
+        append!(node_weights[], weights)
+        node_weights_cumsum[] = cumsum(node_weights[])
+    end
+    
+    node_weights_cumsum[] = TORC_DISTRIBUTION_POLICY[]  == WRR ? cumsum(node_weights[]) : node_weights_cumsum[]
+
+    MPI_mod.Barrier(ctx[].comm)
+
+    if ctx[].rank == 0
+        
+        message = TORC_STEALING_ENABLED[] ? "enable_stealing" : "disable_stealing"
+        
+        msg_dict = Dict(:type => message)
+        foreach(node -> MPI_mod.send(msg_dict, ctx[].comm; dest = Int(node), tag = TORC_SERVER_TAG), (ctx[].num_procs - num_procs):(ctx[].num_procs - 1))
+        
+        tasks = [submit(_set_policy, TORC_DISTRIBUTION_POLICY[], node_weights[]; qid = Int(node), priority = TaskPriority.high, 
+                        counted = false, forced_node = true) for node in (ctx[].num_procs - num_procs):(ctx[].num_procs - 1)]
+        
+        wait(tasks)
+    
+    end
+
+    return
+end
+
+function _set_policy(policy::DistributionPolicy, weights::Union{Vector{Int}, Nothing})
+    TORC_DISTRIBUTION_POLICY[] = policy
+    
+    if policy == WRR
+        node_weights[] = weights
+        node_weights_cumsum[] = cumsum(weights)
+    end
+
+    return
 end
 
 # function terminate_mpi_worker(; proc_id::Int)
