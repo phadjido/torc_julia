@@ -11,7 +11,7 @@ function work(x)
 end
 
 function main()
-    ntasks = 15; inputs = 1:ntasks
+    ntasks = 20; inputs = 1:ntasks
 
     t0 = time_ns() * 1e-9
 
@@ -27,12 +27,12 @@ function main()
 
     println("total time: $elapsed")
 
-    num_child_procs = 1
+    num_child_procs = 2
     weights = [1, 1, 2, 3]
 
     torcjulia.set_scheduling_policy(:WRR,  weights)
 
-    torcjulia.launch_mpi_workers(num_procs = num_child_procs, weights = [9])
+    @time torcjulia.launch_mpi_workers(; num_procs = num_child_procs, weights = [9, 4])
     
     t0 = time_ns() * 1e-9
 
@@ -45,6 +45,7 @@ function main()
         x = inputs[i]; y = torcjulia.result(task)
         println("res: $x^2 = $y")
     end
+
 end
 
 torcjulia.start(main)

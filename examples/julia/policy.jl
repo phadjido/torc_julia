@@ -22,7 +22,7 @@ function main()
 
     t0 = time_ns() * 1e-9
 
-    tasks = [torcjulia.submit(work, x) for x in inputs]
+    tasks = [torcjulia.submit(work, x; distribution_policy = scheduling) for x in inputs]
     torcjulia.wait(tasks)
 
     elapsed = time_ns() * 1e-9 - t0
