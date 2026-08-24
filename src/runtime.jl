@@ -386,8 +386,15 @@ Create and submit a TorcTask for execution
 `forced_node` indicates whether the task is pinned to the node defined by `qid`; with task stealing enabled, it may execute on a different node
 `priority` sets the task priority
 """
-function submit(func::Function, args...; qid::Int = -1, callback::Union{Function, Nothing} = nothing, async_callback::Bool = true, counted::Bool = true, forced_node::Bool = false, 
-                priority::TaskPriorityLevel = TaskPriority.low, distribution_policy::Union{Function, Symbol, Nothing} = nothing, kwargs...)
+function submit(
+    func::Function, args...; 
+    qid::Int = -1, callback::Union{Function, Nothing} = nothing, 
+    async_callback::Bool = true, 
+    counted::Bool = true, 
+    forced_node::Bool = false, 
+    priority::TaskPriorityLevel = TaskPriority.low, 
+    distribution_policy::Union{Function, Tuple, Symbol, Nothing} = nothing, 
+    kwargs...)
     
     # qid (when given by the user) corresponds to the rank of the MPI process that holds the desired queue
     if qid != -1 && (qid < 0 || qid >= ctx[].num_procs)
@@ -1270,20 +1277,50 @@ function _capture_time_stats(submit_t::UInt64, start_t::UInt64, end_t::UInt64)
     nothing
 end
 
-function _assign_task(policy::Union{Symbol, Function, DistributionPolicy})
-    if policy isa Function
-        node = policy()
-        
-        if node isa Integer && 0 <= node < ctx[].num_procs
-            return node
-        end
-        
-        @warn "submit: task assignment failed - provided distribution policy returned invalid value: $node (must be an integer between 0 and $(ctx[].num_procs - 1) -> task will be reassigned"
-        policy = "ROUND_ROBIN"
+function _assign_task(policy::Symbol)
+    policy = _parse_policy(policy)
+    _assign_task(policy)
+end
+
+function _assign_task(policy::Function)
+    node = policy()
+    
+    if node isa Integer && 0 <= node < ctx[].num_procs
+        return node
     end
     
-    policy = policy isa Symbol ? _parse_policy(policy) : policy
+    @warn "submit: task assignment failed - provided distribution policy returned invalid value: $node (must be an integer between 0 and $(ctx[].num_procs - 1) -> task will be reassigned"
+    _assign_task(ROUND_ROBIN)
+    
+end
 
+function _assign_task(policy::Tuple)
+    sched, args = policy
+
+    if !isa(sched, Function)
+        @warn "submit: task assignment failed - provided distribution policy is not a function: $sched -> task will be reassigned"
+        return _assign_task(ROUND_ROBIN)
+    end
+
+    node = try
+        sched(args...)
+    catch err
+        @warn "submit: task assignment failed - distribution policy threw an exception: $err -> task will be reassigned"
+
+        return _assign_task(ROUND_ROBIN)
+    end
+
+    if node isa Integer && 0 <= node < ctx[].num_procs
+
+        return node
+    end
+
+    @warn "submit: task assignment failed - provided distribution policy returned invalid value: $node (must be an integer between 0 and $(ctx[].num_procs - 1)) -> task will be reassigned"
+
+    _assign_task(ROUND_ROBIN)
+end
+
+function _assign_task(policy::DistributionPolicy)
     if policy == ROUND_ROBIN
         _qid = Threads.atomic_add!(torc_last_qid, UInt(1)) % (ctx[].num_procs * TORC_NUM_WORKERS)
         return trunc(UInt, _qid / TORC_NUM_WORKERS)
