@@ -2093,18 +2093,10 @@ function _set_scheduling_policy(policy::Symbol, weights::Union{Vector{Int}, Noth
         elseif length(weights) != ctx[].num_procs
             @warn "Weights size ($(length(weights))) doesn't match the number of nodes ($(ctx[].num_procs)) -> falling back to Round-Robin"
             policy = :ROUND_ROBIN
-        else
-            spmd(() -> begin
-                TORC_DISTRIBUTION_POLICY[] = _parse_policy(policy)
-                node_weights[] = weights
-                node_weights_cumsum[] = cumsum(node_weights[]) 
-            end, counted = false, forced_node = true)
         end
     end
 
-    spmd(() -> begin
-        TORC_DISTRIBUTION_POLICY[] = _parse_policy(policy)
-    end, counted = false, forced_node = true)
+    spmd(_set_policy, _parse_policy(policy), weights; counted = false, forced_node = true)
 end
 
 function _enable_stealing()
