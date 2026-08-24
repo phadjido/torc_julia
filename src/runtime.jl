@@ -92,12 +92,12 @@ const TORC_DISTRIBUTION_POLICY = Ref(_parse_policy(get(ENV, "TORC_DISTRIBUTION_P
 
 const node_weights = Ref(Int[]); node_weights_cumsum =  Ref(Int[])
 
-TORC_NUM_WORKERS, TORC_USE_SERVER = let
+TORC_NUM_WORKERS, TORC_USE_SERVER, TORC_INIT_NODES = let
     nthreads = Threads.nthreads()
     multiprocess = (ctx[].num_procs > 1)
 
     # When running with more than one MPI process, torcjulia requires
-    # at least 2 threads per process: 1 server thread and 1 worker thread
+    # at least 2 threads per process: 1 server   thread and 1 worker thread
     if (multiprocess && nthreads < 2) && ctx[].rank == 0
         @error "torcjulia requires at least 2 threads per process when running with multiple MPI processes"
         
@@ -105,7 +105,7 @@ TORC_NUM_WORKERS, TORC_USE_SERVER = let
     end
 
     num_workers = multiprocess ? (nthreads - 1) : nthreads
-    (num_workers, multiprocess)
+    (num_workers, multiprocess, ctx[].num_procs)
 end
 
 const torc_tls_id = fill(Int(-1), Threads.nthreads()) # maps the os-level thread IDs to the torc-assigned IDs
@@ -133,6 +133,8 @@ const server_thread_lock = Threads.Event(true)
 
 const completed_tasks_lock = Threads.SpinLock()
 const dependent_tasks_lock = Threads.SpinLock()
+
+shutdown_node_flag::Bool = false
 
 """
     _torc_tls_get_id()
@@ -353,7 +355,10 @@ function launch(func::Function)
 
     ctx[].rank != 0 || println(Crayon(foreground = :magenta)("TORCJULIA: main starts"))
 
-    MPI_mod.Barrier(ctx[].comm)
+    if !shutdown_node_flag
+        MPI_mod.Barrier(ctx[].comm)
+    end
+
     # VERY IMPORTANT: there is an implicit barrier at the end of the @threads block.
     # That’s why, unlike the Python version, we also call finalize() here on the main thread of the master node.
     # If we called it as a separate call after launch(), the main thread would never reach it because of the implicit barrier.
@@ -361,7 +366,7 @@ function launch(func::Function)
         roles[i]()
     end
 
-    _remote_workers_sync()
+    shutdown_node_flag ? MPI_mod.Comm_split(ctx[].comm, 1, MPI_mod.Comm_rank(ctx[].comm)) : _remote_workers_sync()
     
     ctx[].rank == 0 && (task = _torc_tls_get_curr_task(); task[:state] = completed; _terminate_server_threads())
 
@@ -741,6 +746,14 @@ function server_thread()
 
             end
 
+            "remove" => begin
+                global shutdown_node_flag = true
+                
+                foreach(_ -> enqueue(UInt(1), nothing), 1:TORC_NUM_WORKERS)
+                break
+                
+            end
+
             _ => begin
                 @warn "Unknown task type: $(task[:type])"
             end
@@ -1008,8 +1021,8 @@ function finalize(MPI_finalize::Bool)
 
     _free_shm()
 
-    MPI_mod.Barrier(ctx[].comm)
-    MPI_finalize ? MPI_mod.Finalize() : nothing
+    !shutdown_node_flag ? MPI_mod.Barrier(ctx[].comm) : nothing
+    (MPI_finalize || shutdown_node_flag) ? MPI_mod.Finalize() : nothing
 end
 
 """
@@ -1219,24 +1232,28 @@ function _torc_stats()
     _global = ctx[].num_procs > 1 ? MPI.Reduce(_local, +, 0, ctx[].comm) : _local
 
     println(Crayon(foreground = :green)(
-        @sprintf("TORCJULIA: node[%d]: created=%d, executed=%d, stole=%d, stolen=%d, steal_attempts=%d, max_queue_depth=%d",
+        @sprintf("torcjulia: node[%d]: created=%d, executed=%d, stole=%d, stolen=%d, steal_attempts=%d, max_queue_depth=%d",
                     ctx[].rank, created, executed, stole, torc_stolen[], steal_attempts, max_queue_depth)
     ))
 
-    MPI_mod.Barrier(ctx[].comm)
-
-    if ctx[].rank == 0
-        total_pending_sum, total_pending_cnt, total_exec_sum, total_exec_cnt = _global
-        avg_pending = total_pending_cnt == 0 ? 0.0 : total_pending_sum / total_pending_cnt / 1e9
-        avg_exec = total_exec_cnt == 0 ? 0.0 : total_exec_sum / total_exec_cnt / 1e9
-
-       println(Crayon(foreground = :magenta)(
-        @sprintf("TORCJULIA [tasks]: average pending time=%.3f s, average execution time=%.3f s",
-                avg_pending, avg_exec)
-    ))
-    end
-
     flush(stdout)
+
+    if !shutdown_node_flag
+        MPI_mod.Barrier(ctx[].comm)
+
+        if ctx[].rank == 0
+            total_pending_sum, total_pending_cnt, total_exec_sum, total_exec_cnt = _global
+            avg_pending = total_pending_cnt == 0 ? 0.0 : total_pending_sum / total_pending_cnt / 1e9
+            avg_exec = total_exec_cnt == 0 ? 0.0 : total_exec_sum / total_exec_cnt / 1e9
+
+        println(Crayon(foreground = :magenta)(
+            @sprintf("torcjulia [tasks]: average pending time=%.3f s, average execution time=%.3f s",
+                    avg_pending, avg_exec)
+        ))
+        end
+
+        flush(stdout)
+    end
     
     nothing
 end
@@ -2044,10 +2061,39 @@ function launch_mpi_workers(; num_procs::Int = 1, weights::Union{Vector{Int}, No
     spmd(_launch_mpi_workers; num_procs = num_procs, weights = weights, counted = false, forced_node = true) 
 end
 
-# function terminate_mpi_worker(; proc_id::Int)
+function remove_mpi_worker(; node_id::Int)
+    if node_id < TORC_INIT_NODES
+        @error "Node removal aborted: initial (parent) nodes cannot be removed"
+        return
+    end
+
+    function _split_comm(node::Int)
+        updated_comm = MPI_mod.Comm_split(ctx[].comm, 0, ctx[].rank)
+        ctx[].comm = updated_comm
+        ctx[].rank = MPI_mod.Comm_rank(ctx[].comm)
+        ctx[].num_procs = MPI_mod.Comm_size(ctx[].comm)
+
+        if TORC_DISTRIBUTION_POLICY[] == WRR
+            deleteat!(node_weights[], node + 1)
+            node_weights_cumsum[] = cumsum(node_weights[])
+        end
+
+        MPI_mod.Barrier(ctx[].comm)
+
+        nothing
+    end
+
+    tasks = [submit(_split_comm, node_id; qid = Int(node), priority = TaskPriority.high, counted = false, forced_node = true) 
+                    for node in 0:ctx[].num_procs - 1 if node != node_id]
     
+    MPI_mod.send(Dict(:type => "remove"), ctx[].comm; dest = node_id, tag = TORC_SERVER_TAG)
+  
+    wait(tasks)
     
-# end
+    @warn "MPI node $node_id shut down successfully"
+    nothing
+end
+
 
 """
     _alloc_shared_memwin(size::Tuple{Vararg{Int}}, type::Type, master::UInt)
