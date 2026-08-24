@@ -125,8 +125,6 @@ const server_thread_lock = Threads.Event(true)
 const completed_tasks_lock = Threads.SpinLock()
 const dependent_tasks_lock = Threads.SpinLock()
 
-# const launch_node_lock = Threads.SpinLock()
-
 """
     _torc_tls_get_id()
 
@@ -162,6 +160,7 @@ Set the task currently running on this thread
 @inline function _torc_tls_set_curr_task(task::Dict{Symbol, Any})
     torc_tls_curr_task[Threads.threadid()][] = task
 end
+
 
 """
     ConcurrentPriorityQueue{T}
@@ -283,7 +282,6 @@ Initialize the runtime for torcjulia (starts the server thread if MPI num_procs 
 """
 function init()
     if MPI_mod.Comm_get_parent() != MPI_mod.COMM_NULL
-        sleep(5)
         parent_comm = MPI_mod.Comm_get_parent()
         ctx[].comm = MPI_mod.Intercomm_merge(parent_comm, true)
         ctx[].rank = MPI_mod.Comm_rank(ctx[].comm) 
@@ -918,12 +916,17 @@ function _waitspec(tasks::Vector{TorcTask}, return_completed::Bool; ref_task::Un
         end
     end
 
-    curr_completed_tasks = [task[:mytask] for task in main_task[:completed]]
+    curr_completed_tasks = lock(completed_tasks_lock) do
+        [task[:mytask] for task in main_task[:completed]]
+    end
 
     # the thread executing the task that called wait() becomes a worker thread until all the specified (child) tasks have completed
     while !all(t -> t in curr_completed_tasks, pending_tasks)
         wait_tasks_scheduler_loop()
-        curr_completed_tasks = [task[:mytask] for task in main_task[:completed]]
+
+        curr_completed_tasks = lock(completed_tasks_lock) do
+            [task[:mytask] for task in main_task[:completed]]
+        end
     end
 
     _torc_tls_set_curr_task(main_task)
