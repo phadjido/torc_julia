@@ -9,12 +9,12 @@ import .runtime: submit, result, input, kw_input, wait, finalize, init,
 export submit, result, input, kw_input, wait, start, set_logger_level, spmd, map, starmap, scan, shm_alloc, launch_mpi_workers, remove_mpi_worker,
        reduce, ready, get, map_async, starmap_async, mapReduce, filter, mapPairs, mapPairsReduce, TaskPriority, TorcTask, gettime
 
-const node_id = () -> runtime.ctx[].rank
-const num_nodes = () -> runtime.ctx[].num_procs
-const num_local_workers = () -> runtime.TORC_NUM_WORKERS
-const num_workers = () -> runtime.ctx[].num_procs * runtime.TORC_NUM_WORKERS
-const worker_local_id = () -> runtime._torc_tls_get_id()
-const worker_id = () -> runtime.ctx[].rank * runtime.TORC_NUM_WORKERS + runtime._torc_tls_get_id()
+const node_id = () -> Int(runtime.ctx[].rank)
+const num_nodes = () -> Int(runtime.ctx[].num_procs)
+const num_local_workers = () -> Int(runtime.TORC_NUM_WORKERS)
+const num_workers = () -> Int(runtime.ctx[].num_procs) * Int(runtime.TORC_NUM_WORKERS)
+const worker_local_id = () -> Int(runtime._torc_tls_get_id())
+const worker_id = () -> Int(runtime.ctx[].rank) * Int(runtime.TORC_NUM_WORKERS) + Int(runtime._torc_tls_get_id())
 
 enable_stealing() = (runtime._enable_stealing())
 disable_stealing() = (runtime._disable_stealing())
