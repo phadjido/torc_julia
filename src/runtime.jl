@@ -328,6 +328,8 @@ function init()
         main_task[:mytask] = UInt(pointer_from_objref(main_task))
         _torc_tls_set_id(1); _torc_tls_set_curr_task(main_task)
 
+        global task_execution_stats = Float64[0, 0, 0, 0]
+
     end
 
     if TORC_USE_SERVER
@@ -353,7 +355,7 @@ function launch(func::Function)
         roles[i] = () -> (worker(i))
     end
 
-    ctx[].rank != 0 || println(Crayon(foreground = :magenta)("TORCJULIA: main starts"))
+    ctx[].rank != 0 || println(Crayon(foreground = :magenta)("torcjulia: main starts"))
 
     if !shutdown_node_flag
         MPI_mod.Barrier(ctx[].comm)
@@ -366,7 +368,7 @@ function launch(func::Function)
         roles[i]()
     end
 
-    shutdown_node_flag ? MPI_mod.Comm_split(ctx[].comm, 1, MPI_mod.Comm_rank(ctx[].comm)) : _remote_workers_sync()
+    shutdown_node_flag ? MPI_mod.Comm_split(ctx[].comm, 1, ctx[].rank) : _remote_workers_sync()
     
     ctx[].rank == 0 && (task = _torc_tls_get_curr_task(); task[:state] = completed; _terminate_server_threads())
 
@@ -387,8 +389,10 @@ Create and submit a TorcTask for execution
 `priority` sets the task priority
 """
 function submit(
-    func::Function, args...; 
-    qid::Int = -1, callback::Union{Function, Nothing} = nothing, 
+    func::Function, 
+    args...; 
+    qid::Int = -1, 
+    callback::Union{Function, Nothing} = nothing, 
     async_callback::Bool = true, 
     counted::Bool = true, 
     forced_node::Bool = false, 
@@ -410,8 +414,8 @@ function submit(
     task = create_task(func, callback, async_callback, counted, forced_node, priority, _args...; _kwargs...)
 
     task[:mytask] = UInt(pointer_from_objref(task))
-
-    Threads.atomic_max!(torc_max_queue_depth, task[:level])
+    
+    task[:counted] ? Threads.atomic_max!(torc_max_queue_depth, task[:level]) : nothing
 
     # rr if the user didn't provide a specific node id
     if qid == -1
@@ -447,8 +451,16 @@ end
 
 Create a dict containing all info needed to execute the submitted task
 """
-function create_task(f::Function, callback::Union{Function, Nothing}, async_callback::Bool, counted::Bool, forced_node::Bool, 
-                     priority::TaskPriorityLevel, args...; kwargs...)
+function create_task(
+    f::Function, 
+    callback::Union{Function, Nothing}, 
+    async_callback::Bool, 
+    counted::Bool, 
+    forced_node::Bool, 
+    priority::TaskPriorityLevel, 
+    args...; 
+    kwargs...)
+    
     parent = _torc_tls_get_curr_task()
     Threads.atomic_add!(parent[:deps], UInt(1)) 
 
@@ -885,11 +897,12 @@ end
 
 Wait for the given tasks or all submitted tasks to complete
 """
-function wait(tasks::Union{Vector{TorcTask}, Nothing} = nothing; return_completed::Bool = false)
-    isnothing(tasks) || return _waitspec(tasks, return_completed)
-   
-    _waitall(return_completed)
+function wait(tasks::Union{Vector{TorcTask}, TorcTask, Nothing} = nothing; return_completed::Bool = false)
+    isnothing(tasks) && return _waitall(return_completed)
 
+    tasks isa TorcTask && return _waitspec([tasks], return_completed)
+
+    _waitspec(tasks, return_completed)
 end
 
 """
@@ -1019,18 +1032,19 @@ end
 """
     finalize(MPI_finalize::Bool)
 
-Finalize the TORCJULIA runtime: wait for server threads exit, free shared memory if allocated and (optionally) finalize MPI
+Finalize the torcjulia runtime: wait for server threads exit, free shared memory if allocated and (optionally) finalize MPI
 """
 function finalize(MPI_finalize::Bool)
     TORC_USE_SERVER ? Base.wait(server_thread_lock) : nothing
    
-    _torc_stats(); torc_stolen[] = 0
-
-    _free_shm()
+    !shutdown_node_flag ? _torc_stats() : nothing
+    
+    torc_stolen[] = 0; _free_shm()
 
     !shutdown_node_flag ? MPI_mod.Barrier(ctx[].comm) : nothing
     (MPI_finalize || shutdown_node_flag) ? MPI_mod.Finalize() : nothing
 end
+
 
 """
     _finalize()
@@ -1057,7 +1071,7 @@ Release all shared memory windows and clear the shared memory registry
 function _free_shm()
     isempty(torc_shm) && return
     for (_, (_, win)) in torc_shm
-        MPI.free(win)
+        MPI_mod.free(win)
     end
     empty!(torc_shm)
 end
@@ -1224,7 +1238,7 @@ end
 """
     _torc_stats()
 
-Collect and display TORCJULIA runtime statistics across all MPI nodes
+Collect and display torcjulia runtime statistics across all MPI nodes
 """
 function _torc_stats()
     created = Threads.atomic_xchg!(torc_created, UInt(0))
@@ -1235,9 +1249,6 @@ function _torc_stats()
 
     (pending_sum, pending_cnt), (exec_sum, exec_cnt) = _agg_time_stats(node_tasks_pending_time, node_tasks_execution_time)
 
-    _local = Float64[pending_sum, pending_cnt, exec_sum, exec_cnt]
-    _global = ctx[].num_procs > 1 ? MPI.Reduce(_local, +, 0, ctx[].comm) : _local
-
     println(Crayon(foreground = :green)(
         @sprintf("torcjulia: node[%d]: created=%d, executed=%d, stole=%d, stolen=%d, steal_attempts=%d, max_queue_depth=%d",
                     ctx[].rank, created, executed, stole, torc_stolen[], steal_attempts, max_queue_depth)
@@ -1245,22 +1256,24 @@ function _torc_stats()
 
     flush(stdout)
 
-    if !shutdown_node_flag
-        MPI_mod.Barrier(ctx[].comm)
+    _local = Float64[pending_sum, pending_cnt, exec_sum, exec_cnt]
+    _global = ctx[].num_procs > 1 ? MPI_mod.Reduce(_local, +, 0, ctx[].comm) : _local
 
-        if ctx[].rank == 0
-            total_pending_sum, total_pending_cnt, total_exec_sum, total_exec_cnt = _global
-            avg_pending = total_pending_cnt == 0 ? 0.0 : total_pending_sum / total_pending_cnt / 1e9
-            avg_exec = total_exec_cnt == 0 ? 0.0 : total_exec_sum / total_exec_cnt / 1e9
+    if ctx[].rank == 0
+        global task_execution_stats
+        _global .+= task_execution_stats
+        
+        total_pending_sum, total_pending_cnt, total_exec_sum, total_exec_cnt = _global
+        avg_pending = total_pending_cnt == 0 ? 0.0 : total_pending_sum / total_pending_cnt / 1e9
+        avg_exec = total_exec_cnt == 0 ? 0.0 : total_exec_sum / total_exec_cnt / 1e9
 
         println(Crayon(foreground = :magenta)(
             @sprintf("torcjulia [tasks]: average pending time=%.3f s, average execution time=%.3f s",
                     avg_pending, avg_exec)
         ))
-        end
-
-        flush(stdout)
     end
+
+    flush(stdout)
     
     nothing
 end
@@ -1385,9 +1398,16 @@ Flattened vector of results
 - `map(f, [1,2,3])` → `[f(1), f(2), f(3)]`
 - `map(f, [1,2], [3,4])` → `[f(1,3), f(2,4)]`
 """
-function map(func, iterables...; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
-                  counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
-                  args::Tuple = (), kwargs...)
+function map(
+    func, 
+    iterables...; 
+    chunksize::Union{Int, Nothing} = nothing, 
+    qid::Int = -1, 
+    counted::Bool = true, 
+    forced_node::Bool = false, 
+    priority::TaskPriorityLevel = TaskPriority.low, 
+    args::Tuple = (), 
+    kwargs...)
     # parallel equivalent of Python's built-in map.
     # compared to the corresponding torcpy version (see test5.jl):
     # 1. supports additional positional arguments beyond the elements of the iterable 
@@ -1435,9 +1455,16 @@ Flattened vector of results
 # Example
 - `data = [(1,2), (3,4)]`: `starmap(f, data)` → `[f(1,2), f(3,4)]
 """
-function starmap(func, iterable; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
-                      counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
-                      args::Tuple = (), kwargs...)
+function starmap(
+    func, 
+    iterable; 
+    chunksize::Union{Int, Nothing} = nothing, 
+    qid::Int = -1, 
+    counted::Bool = true, 
+    forced_node::Bool = false, 
+    priority::TaskPriorityLevel = TaskPriority.low, 
+    args::Tuple = (), 
+    kwargs...)
     # parallel equivalent of Python's built-in starmap
     # similar to map, but each element of the iterable is itself an iterable 
     # whose elements are unpacked as args to the function.
@@ -1512,9 +1539,18 @@ Use `ready()`, `wait_map()` and `get()` to monitor or retrieve results
 res = map_async((x,y) -> x+y, [1,2,3], [4,5,6])
 get(res)  # waits for completion and returns [5,7,9]
 """
-function map_async(func, iterables...; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
-                        counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
-                        callback = nothing, args::Tuple = (), kwargs...)
+function map_async(
+    func, 
+    iterables...; 
+    chunksize::Union{Int, Nothing} = nothing, 
+    qid::Int = -1, 
+    counted::Bool = true, 
+    forced_node::Bool = false, 
+    priority::TaskPriorityLevel = TaskPriority.low, 
+    callback = nothing, 
+    args::Tuple = (), 
+    kwargs...)
+
     items = zip(iterables...) 
 
     chunksize = something(chunksize, max(cld(length(iterables[1]), ctx[].num_procs * TORC_NUM_WORKERS), 1))
@@ -1570,9 +1606,18 @@ res = starmap_async((x,y) -> x+y, data)
 get(res)  # waits for completion and returns [3,7,11]
 """
 
-function starmap_async(func, iterable; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
-                            counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
-                            callback = nothing, args::Tuple = (), kwargs...)
+function starmap_async(
+    func, 
+    iterable; 
+    chunksize::Union{Int, Nothing} = nothing, 
+    qid::Int = -1, 
+    counted::Bool = true, 
+    forced_node::Bool = false, 
+    priority::TaskPriorityLevel = TaskPriority.low, 
+    callback = nothing, 
+    args::Tuple = (), 
+    kwargs...)
+
     chunksize = something(chunksize, max(cld(length(iterable), ctx[].num_procs * TORC_NUM_WORKERS), 1))
 
     _wrapper = x -> func(x..., args...; kwargs...)
@@ -1632,9 +1677,18 @@ mat = [1 2; 3 4]
 reduce(+, mat, direction = :column, mode = "2d")  # returns 10
 reduce(+, mat, direction = :column, mode = "1d")  # returns [4,6] (column-wise sum)
 """
-function reduce(func, data; chunksize::Union{Int, Nothing} = nothing, direction::Symbol = :column, mode::String = "1d", qid::Int = -1, 
-                     counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
-                     args::Tuple = (), kwargs...)
+function reduce(
+    func, 
+    data; 
+    chunksize::Union{Int, Nothing} = nothing, 
+    direction::Symbol = :column, 
+    mode::String = "1d", 
+    qid::Int = -1, 
+    counted::Bool = true, 
+    forced_node::Bool = false, 
+    priority::TaskPriorityLevel = TaskPriority.low, 
+    args::Tuple = (), 
+    kwargs...)
     # performs associative reductions. supports 1D/2D (2D: supported only for matrices) reductions on vectors or matrices (row-wise or column-wise)
     # (producing scalars or vectors) (see test7.jl)
 
@@ -1770,10 +1824,20 @@ aggregating with `reduce_func`
 data = [1, 2, 3, 4]
 mapReduce(x -> x^2, +, data)  # returns 30 (sum of squares)
 """
-function mapReduce(map_func, reduce_func, iterables...; chunksize::Union{Int, Nothing} = nothing, 
-                            direction::Symbol = :column, mode::String = "1d", qid::Int = -1, 
-                            counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
-                            args::Tuple = (), kwargs...)
+function mapReduce(
+    map_func, 
+    reduce_func, 
+    iterables...; 
+    chunksize::Union{Int, Nothing} = nothing, 
+    direction::Symbol = :column, 
+    mode::String = "1d", 
+    qid::Int = -1, 
+    counted::Bool = true, 
+    forced_node::Bool = false, 
+    priority::TaskPriorityLevel = TaskPriority.low, 
+    args::Tuple = (),
+    kwargs...)
+
     chunksize = something(chunksize, max(cld(length(iterables[1]), ctx[].num_procs * TORC_NUM_WORKERS), 1))
 
     # 1 -> map
@@ -1810,9 +1874,16 @@ A collection of the same type as the input, containing only the elements that sa
 a = [1, 2, 3, 4]
 filter(x -> x % 2 == 0, a)  # returns [2, 4]
 """
-function filter(func, iterables...; chunksize::Union{Int, Nothing} = nothing,  qid::Int = -1, 
-                            counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
-                            args::Tuple = (), kwargs...)
+function filter(
+    func, 
+    iterables...; 
+    chunksize::Union{Int, Nothing} = nothing,  
+    qid::Int = -1, 
+    counted::Bool = true, 
+    forced_node::Bool = false, 
+    priority::TaskPriorityLevel = TaskPriority.low, 
+    args::Tuple = (), 
+    kwargs...)
 
     items = zip(iterables...)
     T = eltype(iterables[1])
@@ -1855,9 +1926,18 @@ xs = [1, 2]
 ys = [10, 20]
 mapPairs((x, y) -> x + y, xs, ys)  # returns [11 21; 12 22]
 """
-function mapPairs(func::Function, xs::AbstractVector, ys::AbstractVector; chunksize::Union{Int, Nothing} = nothing, qid::Int = -1, 
-                       counted::Bool = true, forced_node::Bool = false, priority::TaskPriorityLevel = TaskPriority.low, 
-                       args::Tuple = (), kwargs...)
+function mapPairs(
+    func::Function, 
+    xs::AbstractVector, 
+    ys::AbstractVector; 
+    chunksize::Union{Int, Nothing} = nothing, 
+    qid::Int = -1, 
+    counted::Bool = true, 
+    forced_node::Bool = false, 
+    priority::TaskPriorityLevel = TaskPriority.low, 
+    args::Tuple = (), 
+    kwargs...)
+
     nx, ny = length(xs), length(ys)
 
     chunksize = something(chunksize, max(cld(length(xs) * length(ys), ctx[].num_procs * TORC_NUM_WORKERS), 1))
@@ -1908,9 +1988,20 @@ xs = [1, 2]
 ys = [10, 20]
 mapPairsReduce((x, y) -> x*y, +, xs, ys)  # returns 90 (1*10 + 1*20 + 2*10 + 2*20)
 """
-function mapPairsReduce(map_func::Function, reduce_func::Function, xs::AbstractVector, ys::AbstractVector; chunksize::Union{Int, Nothing} = nothing, 
-                            direction::Symbol = :column, mode::String = "1d", qid::Int = -1, counted::Bool = true, forced_node::Bool = false, 
-                            priority::TaskPriorityLevel = TaskPriority.low, args::Tuple = (), kwargs...)
+function mapPairsReduce(
+    map_func::Function, 
+    reduce_func::Function, 
+    xs::AbstractVector, 
+    ys::AbstractVector; 
+    chunksize::Union{Int, Nothing} = nothing, 
+    direction::Symbol = :column, 
+    mode::String = "1d", 
+    qid::Int = -1, 
+    counted::Bool = true, 
+    forced_node::Bool = false, 
+    priority::TaskPriorityLevel = TaskPriority.low, 
+    args::Tuple = (), 
+    kwargs...)
 
     chunksize = something(chunksize, max(cld(length(xs) * length(ys), ctx[].num_procs * TORC_NUM_WORKERS), 1))
     
@@ -1949,9 +2040,18 @@ scan(+, data)
 scan(+, data, mode = "exclusive")
 # => [0, 1, 3, 6]   # exclusive sum scan, using zero as identity
 """
-function scan(func::Function, data::AbstractVector; chunksize::Union{Int, Nothing} = nothing, mode::String = "inclusive", 
-                   identity::Union{Any, Nothing} = nothing, qid::Int = -1, counted::Bool = true, forced_node::Bool = false, 
-                   priority::TaskPriorityLevel = TaskPriority.low, args::Tuple = (), kwargs...)
+function scan(
+    func::Function, 
+    data::AbstractVector; 
+    chunksize::Union{Int, Nothing} = nothing, 
+    mode::String = "inclusive", 
+    identity::Union{Any, Nothing} = nothing, 
+    qid::Int = -1, 
+    counted::Bool = true, 
+    forced_node::Bool = false, 
+    priority::TaskPriorityLevel = TaskPriority.low, 
+    args::Tuple = (), 
+    kwargs...)
     
      if !(mode in ("inclusive", "exclusive"))
         @error "mode must be \"inclusive\" or \"exclusive\""
@@ -2099,6 +2199,11 @@ function launch_mpi_workers(; num_procs::Int = 1, weights::Union{Vector{Int}, No
 end
 
 function remove_mpi_worker(; node_id::Int)
+    if node_id < 0 || node_id >= ctx[].num_procs
+        @error "Node removal aborted: invalid node ID ($node_id)"
+        return
+    end
+
     if node_id < TORC_INIT_NODES
         @error "Node removal aborted: initial (parent) nodes cannot be removed"
         return
@@ -2120,10 +2225,38 @@ function remove_mpi_worker(; node_id::Int)
         nothing
     end
 
+    function _get_stats()
+        created = Threads.atomic_xchg!(torc_created, UInt(0))
+        executed = Threads.atomic_xchg!(torc_executed, UInt(0))
+        stole = Threads.atomic_xchg!(torc_stole, UInt(0))
+        steal_attempts = Threads.atomic_xchg!(torc_steal_attempts, UInt(0))
+        max_queue_depth = Threads.atomic_xchg!(torc_max_queue_depth, UInt(0))
+
+        (pending_sum, pending_cnt), (exec_sum, exec_cnt) = _agg_time_stats(node_tasks_pending_time, node_tasks_execution_time)
+
+        _local = Float64[pending_sum, pending_cnt, exec_sum, exec_cnt]
+
+        println(Crayon(foreground = :green)(
+            @sprintf("torcjulia: node[%d]: created=%d, executed=%d, stole=%d, stolen=%d, steal_attempts=%d, max_queue_depth=%d",
+                        ctx[].rank, created, executed, stole, torc_stolen[], steal_attempts, max_queue_depth)
+        ))
+
+        flush(stdout)
+        
+        _local
+    end
+
+    task = submit(_get_stats; qid = node_id, priority = TaskPriority.high, counted = false, forced_node = true)
+
+    wait(task)
+
+    global task_execution_stats
+    task_execution_stats .+= result(task)
+
+    MPI_mod.send(Dict(:type => "remove"), ctx[].comm; dest = node_id, tag = TORC_SERVER_TAG)
+
     tasks = [submit(_split_comm, node_id; qid = Int(node), priority = TaskPriority.high, counted = false, forced_node = true) 
                     for node in 0:ctx[].num_procs - 1 if node != node_id]
-    
-    MPI_mod.send(Dict(:type => "remove"), ctx[].comm; dest = node_id, tag = TORC_SERVER_TAG)
   
     wait(tasks)
     
@@ -2146,7 +2279,7 @@ function _alloc_shared_memwin(size::Tuple{Vararg{Int}}, type::Type, master::UInt
     
     _reg_shared_mem(ptr, arr, win)
     
-    return
+    nothing
 end
 
 """
