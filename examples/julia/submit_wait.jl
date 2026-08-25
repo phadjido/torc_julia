@@ -17,6 +17,9 @@ function main()
         res = torcjulia.result(fut)
         println("$(data[i]) -> $res")
     end
+
+    res = torcjulia.submit_wait(work, 5)
+    println("submit_wait result: $res")
 end
 
 torcjulia.start(main)   
