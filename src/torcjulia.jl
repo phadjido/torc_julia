@@ -4,9 +4,9 @@ include("runtime.jl")
 import .runtime: submit, result, input, kw_input, wait, finalize, init,
                  launch, spmd, map, starmap, reduce, map_async,
                  mapReduce, ready, get, filter, starmap_async, scan, shm_alloc,
-                 mapPairs, mapPairsReduce, ctx, _torc_tls_get_id, gettime, launch_mpi_workers,
+                 mapPairs, mapPairsReduce, ctx, _torc_tls_get_id, gettime, launch_mpi_workers, remove_mpi_worker,
                  set_logger_level, _enable_stealing, TaskPriority, TorcTask, TORC_NUM_WORKERS
-export submit, result, input, kw_input, wait, start, set_logger_level, spmd, map, starmap, scan, shm_alloc, launch_mpi_workers,
+export submit, result, input, kw_input, wait, start, set_logger_level, spmd, map, starmap, scan, shm_alloc, launch_mpi_workers, remove_mpi_worker,
        reduce, ready, get, map_async, starmap_async, mapReduce, filter, mapPairs, mapPairsReduce, TaskPriority, TorcTask, gettime
 
 const node_id = () -> runtime.ctx[].rank
@@ -18,7 +18,7 @@ const worker_id = () -> runtime.ctx[].rank * runtime.TORC_NUM_WORKERS + runtime.
 
 enable_stealing() = (runtime._enable_stealing())
 disable_stealing() = (runtime._disable_stealing())
-set_scheduling_policy(policy::Symbol, weights::Union{Vector{Int}, Nothing}) = (runtime._set_scheduling_policy(policy, weights))
+set_scheduling_policy(policy::Symbol, weights::Union{Vector{Int}, Nothing} = nothing) = (runtime._set_scheduling_policy(policy, weights))
 
 """
     start(func::Function; MPI_finalize::Bool = true)
@@ -32,7 +32,7 @@ Initialize and launch the torcjulia runtime
 function start(func::Function; MPI_finalize::Bool = true)
     init()  
     launch(func) 
-    finalize(MPI_finalize)        
+    finalize(MPI_finalize) 
 end
 
 end
