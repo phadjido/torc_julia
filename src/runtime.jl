@@ -2315,6 +2315,12 @@ function _set_scheduling_policy(policy::Symbol, weights::Union{Vector{Int}, Noth
     spmd(_set_policy, _parse_policy(policy), weights; counted = false, forced_node = true)
 end
 
+function submit_wait(func, args...; kwargs...)
+    task = submit(func, args...; kwargs...)
+    wait(task)
+    result(task)
+end
+
 function _enable_stealing()
     # using `forced_node = true` ensures that TORC_STEALING_ENABLED is correctly updated 
     # on each node individually, preventing race conditions where a worker thread on 
