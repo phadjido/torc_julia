@@ -1,0 +1,79 @@
+┌ Warning: The active manifest file has dependencies that were resolved with a different julia version (1.12.5). Unexpected behavior may occur.
+└ @ ~/torc_julia/dagger_exec/Manifest.toml:0
+Job 3757: 4 processes on 2 nodes, 4 threads each
+master: rank 0 on dell-1.internal.ceid.upatras.gr listening on 10.12.0.5:40277, waiting for 3 workers
+all 3 workers connected after 3.8 s
+proc 1: (host = "dell-1.internal.ceid.upatras.gr", rank = "0", threads = 4, cpus = "0,2,64,66")
+proc 2: (host = "dell-1.internal.ceid.upatras.gr", rank = "1", threads = 4, cpus = "4,6,68,70")
+proc 3: (host = "dell-2.internal.ceid.upatras.gr", rank = "3", threads = 4, cpus = "4,6,68,70")
+proc 4: (host = "dell-2.internal.ceid.upatras.gr", rank = "2", threads = 4, cpus = "0,2,64,66")
+task=1 worker=1 host=dell-1.internal.ceid.upatras.gr thread=3
+task=2 worker=1 host=dell-1.internal.ceid.upatras.gr thread=4
+task=4 worker=1 host=dell-1.internal.ceid.upatras.gr thread=2
+task=3 worker=1 host=dell-1.internal.ceid.upatras.gr thread=1
+      From worker 3:	task=5 worker=3 host=dell-2.internal.ceid.upatras.gr thread=4
+      From worker 3:	task=11 worker=3 host=dell-2.internal.ceid.upatras.gr thread=2
+      From worker 3:	task=21 worker=3 host=dell-2.internal.ceid.upatras.gr thread=3
+      From worker 3:	task=22 worker=3 host=dell-2.internal.ceid.upatras.gr thread=1
+      From worker 4:	task=32 worker=4 host=dell-2.internal.ceid.upatras.gr thread=1
+      From worker 4:	task=10 worker=4 host=dell-2.internal.ceid.upatras.gr thread=4
+      From worker 4:	task=25 worker=4 host=dell-2.internal.ceid.upatras.gr thread=3
+      From worker 4:	task=6 worker=4 host=dell-2.internal.ceid.upatras.gr thread=2
+      From worker 2:	task=15 worker=2 host=dell-1.internal.ceid.upatras.gr thread=2
+      From worker 2:	task=16 worker=2 host=dell-1.internal.ceid.upatras.gr thread=1
+      From worker 2:	task=13 worker=2 host=dell-1.internal.ceid.upatras.gr thread=4
+      From worker 2:	task=8 worker=2 host=dell-1.internal.ceid.upatras.gr thread=3
+task=18 worker=1 host=dell-1.internal.ceid.upatras.gr thread=3
+task=20 worker=1 host=dell-1.internal.ceid.upatras.gr thread=4
+task=19 worker=1 host=dell-1.internal.ceid.upatras.gr thread=2
+task=17 worker=1 host=dell-1.internal.ceid.upatras.gr thread=1
+      From worker 3:	task=14 worker=3 host=dell-2.internal.ceid.upatras.gr thread=1
+      From worker 3:	task=12 worker=3 host=dell-2.internal.ceid.upatras.gr thread=3
+      From worker 3:	task=27 worker=3 host=dell-2.internal.ceid.upatras.gr thread=4
+      From worker 3:	task=28 worker=3 host=dell-2.internal.ceid.upatras.gr thread=2
+      From worker 2:	task=23 worker=2 host=dell-1.internal.ceid.upatras.gr thread=1
+      From worker 2:	task=29 worker=2 host=dell-1.internal.ceid.upatras.gr thread=4
+      From worker 2:	task=26 worker=2 host=dell-1.internal.ceid.upatras.gr thread=3
+      From worker 4:	task=9 worker=4 host=dell-2.internal.ceid.upatras.gr thread=3
+      From worker 4:	task=24 worker=4 host=dell-2.internal.ceid.upatras.gr thread=2
+      From worker 4:	task=31 worker=4 host=dell-2.internal.ceid.upatras.gr thread=4
+      From worker 4:	task=7 worker=4 host=dell-2.internal.ceid.upatras.gr thread=1
+      From worker 2:	task=30 worker=2 host=dell-1.internal.ceid.upatras.gr thread=2
+Time taken to execute tasks: 4.881608389 seconds
+[2, 3, 0, 1, 11, 13, 12, 6, 14, 15, 9, 10, 7, 8, 5, 4, 0, 2, 1, 3, 10, 8, 4, 13, 14, 6, 11, 9, 7, 5, 15, 12]
+task=1 worker=1 host=dell-1.internal.ceid.upatras.gr thread=4
+task=4 worker=1 host=dell-1.internal.ceid.upatras.gr thread=2
+task=2 worker=1 host=dell-1.internal.ceid.upatras.gr thread=3
+task=17 worker=1 host=dell-1.internal.ceid.upatras.gr thread=1
+      From worker 2:	task=5 worker=2 host=dell-1.internal.ceid.upatras.gr thread=1
+      From worker 4:	task=9 worker=4 host=dell-2.internal.ceid.upatras.gr thread=1
+      From worker 3:	task=8 worker=3 host=dell-2.internal.ceid.upatras.gr thread=4
+      From worker 2:	task=7 worker=2 host=dell-1.internal.ceid.upatras.gr thread=2
+      From worker 2:	task=11 worker=2 host=dell-1.internal.ceid.upatras.gr thread=3
+      From worker 4:	task=6 worker=4 host=dell-2.internal.ceid.upatras.gr thread=2
+      From worker 4:	task=23 worker=4 host=dell-2.internal.ceid.upatras.gr thread=3
+      From worker 4:	task=32 worker=4 host=dell-2.internal.ceid.upatras.gr thread=4
+      From worker 2:	task=21 worker=2 host=dell-1.internal.ceid.upatras.gr thread=4
+      From worker 3:	task=10 worker=3 host=dell-2.internal.ceid.upatras.gr thread=1
+      From worker 3:	task=12 worker=3 host=dell-2.internal.ceid.upatras.gr thread=3
+      From worker 3:	task=13 worker=3 host=dell-2.internal.ceid.upatras.gr thread=2
+      From worker 2:	task=31 worker=2 host=dell-1.internal.ceid.upatras.gr thread=1
+      From worker 4:	task=27 worker=4 host=dell-2.internal.ceid.upatras.gr thread=1
+task=18 worker=1 host=dell-1.internal.ceid.upatras.gr thread=4
+      From worker 3:	task=22 worker=3 host=dell-2.internal.ceid.upatras.gr thread=4
+      From worker 2:	task=15 worker=2 host=dell-1.internal.ceid.upatras.gr thread=3
+task=19 worker=1 host=dell-1.internal.ceid.upatras.gr thread=2
+      From worker 2:	task=29 worker=2 host=dell-1.internal.ceid.upatras.gr thread=2
+task=3 worker=1 host=dell-1.internal.ceid.upatras.gr thread=3
+      From worker 4:	task=26 worker=4 host=dell-2.internal.ceid.upatras.gr thread=2
+      From worker 4:	task=16 worker=4 host=dell-2.internal.ceid.upatras.gr thread=4
+      From worker 4:	task=14 worker=4 host=dell-2.internal.ceid.upatras.gr thread=3
+      From worker 3:	task=25 worker=3 host=dell-2.internal.ceid.upatras.gr thread=2
+      From worker 2:	task=24 worker=2 host=dell-1.internal.ceid.upatras.gr thread=4
+      From worker 3:	task=30 worker=3 host=dell-2.internal.ceid.upatras.gr thread=3
+      From worker 3:	task=28 worker=3 host=dell-2.internal.ceid.upatras.gr thread=1
+task=20 worker=1 host=dell-1.internal.ceid.upatras.gr thread=4
+Time taken to execute tasks: 3.01493238 seconds
+[3, 2, 2, 1, 4, 13, 5, 11, 12, 8, 6, 10, 9, 14, 6, 15, 0, 3, 1, 3, 7, 11, 14, 7, 9, 13, 12, 8, 5, 10, 4, 15]
+┌ Warning: Worker 2 died, rescheduling work
+└ @ Dagger.Sch ~/.julia/packages/Dagger/7SeaD/src/sch/Sch.jl:678
